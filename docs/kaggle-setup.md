@@ -4,7 +4,7 @@ The **Open in Kaggle** badge imports the existing notebook. It does not grant ac
 
 ## First run
 
-- [ ] Import `notebooks/Strata_Kaggle_Launcher.ipynb` from the migration branch.
+- [ ] Import `notebooks/Strata_Kaggle_Launcher.ipynb` from the `main` branch.
 - [ ] Enable Internet and select dual NVIDIA T4 GPUs.
 - [ ] Add Kaggle Secret `KAGGLE_API_TOKEN` and enable notebook access.
 - [ ] Set `KAGGLE_USERNAME` in the configuration cell.
