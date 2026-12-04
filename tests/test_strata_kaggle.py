@@ -373,8 +373,8 @@ class VllmKaggleTests(unittest.TestCase):
         models.json.return_value = {"data": [{"id": "org/model"}]}
         completion = MagicMock(ok=True)
         completion.json.return_value = {"choices": [{"message": {"content": "Hello from Qwen"}}]}
-        with patch("requests.get", return_value=models), \\
-             patch("requests.post", return_value=completion) as post, \\
+        with patch("requests.get", return_value=models), \
+             patch("requests.post", return_value=completion) as post, \
              patch.object(sk, "_read_key", return_value="private-api-key"):
             answer = sk._dashboard_chat(
                 "Continue", history=[{"role": "user", "content": "Hi"},
