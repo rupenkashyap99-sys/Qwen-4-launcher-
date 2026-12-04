@@ -78,7 +78,19 @@ These checks are conservative planning checks, not a substitute for actual Kaggl
 
 Run the setup, launch, API-verification, cache and OpenCode-configuration cells in order. The six-hour monitoring cell is optional—skip it until after the endpoint is in use, otherwise it will keep the notebook busy. Review the launch plan before starting vLLM. Wait for local health, API authentication, public tunnel, authenticated generation and GPU-allocation checks to pass before connecting OpenCode. Quick Tunnel startup explicitly uses HTTP/2 over IPv4 to avoid relying on QUIC/UDP egress; failure output includes recent cloudflared logs. This cannot bypass Kaggle Internet or egress restrictions.
 
-### 3. Verify OpenCode from your desktop
+### 3. Open the protected web dashboard and chat
+
+When the existing **start** cell prints the temporary HTTPS endpoint, open the root URL (the URL without `/v1`) in your browser. It now serves the vLLM Control Center with GPU/VRAM/utilization/temperature, model/API health, token and request metrics, plus a multi-turn chat interface.
+
+- Run the final **Retrieve the vLLM API key** notebook cell and copy the key privately.
+- Enter that key in the dashboard sign-in screen. A wrong key is rejected; successful login creates a short-lived in-memory dashboard session.
+- The browser does not save or send the raw API key with chat requests. The server verifies the key and proxies chat using its private local copy.
+- Dashboard status and chat APIs require the dashboard session. The raw vLLM `/metrics` endpoint remains blocked from the public tunnel.
+- Keep the Kaggle session running. The dashboard and temporary Quick Tunnel stop when Kaggle ends the runtime.
+
+The notebook itself remains the same 21 cells with the same IDs and order; dashboard startup is integrated into the existing helper call used by the current start cell.
+
+### 4. Verify OpenCode from your desktop
 
 After setting `VLLM_API_KEY` in the same shell/session that launches OpenCode and merging the generated provider object into your existing config, run:
 
@@ -89,7 +101,7 @@ opencode run --model vllm-kaggle/qwen3-6-35b-a3b-fp8 "Reply exactly: OpenCode to
 
 The first command must list vllm-kaggle/qwen3-6-35b-a3b-fp8; the second must return the requested response. This is a separate desktop-client test and is not proven by the Kaggle-side API smoke test alone. See [OpenCode setup](docs/opencode-setup.md).
 
-### 4. Private cache datasets
+### 5. Private cache datasets
 
 The notebook stores two separate datasets:
 
@@ -98,7 +110,7 @@ The notebook stores two separate datasets:
 
 Keep both datasets private. The uploader does not request public visibility. Kaggle may need time to process each dataset after upload.
 
-### 4. Connect OpenCode
+### 6. Connect OpenCode
 
 After the public authenticated chat test succeeds:
 
