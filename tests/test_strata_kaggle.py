@@ -323,6 +323,16 @@ class VllmKaggleTests(unittest.TestCase):
         self.assertIn("vllm-stream-ok", result.stdout)
         self.assertIn("vllm-stream-ok", output.getvalue())
 
+    def test_dashboard_tps_uses_real_counter_delta_and_handles_first_sample(self):
+        sk._DASHBOARD_TPS_SNAPSHOTS.clear()
+        first = sk._dashboard_generation_tps("test-session", {"vllm:generation_tokens_total": 100}, now=10.0)
+        second = sk._dashboard_generation_tps("test-session", {"vllm:generation_tokens_total": 160}, now=13.0)
+        self.assertIsNone(first)
+        self.assertAlmostEqual(second, 20.0)
+        reset = sk._dashboard_generation_tps("test-session", {"vllm:generation_tokens_total": 5}, now=16.0)
+        self.assertIsNone(reset)
+        sk._DASHBOARD_TPS_SNAPSHOTS.clear()
+
     def test_metrics_parser_returns_real_metrics(self):
         response = MagicMock(ok=True, text="# HELP vllm:prompt_tokens_total test\nvllm:prompt_tokens_total 12\nvllm:num_requests_running 1\n")
         with patch("requests.get", return_value=response):
@@ -364,6 +374,7 @@ class VllmKaggleTests(unittest.TestCase):
         self.assertIn("type=\"password\"", sk._DASHBOARD_HTML)
         self.assertIn("/dashboard/login", sk._DASHBOARD_HTML)
         self.assertIn("Model chat", sk._DASHBOARD_HTML)
+        self.assertIn("LIVE OUTPUT SPEED", sk._DASHBOARD_HTML)
         self.assertIn("/dashboard/status", sk._DASHBOARD_HTML)
         self.assertIn("/dashboard/chat", sk._DASHBOARD_HTML)
         self.assertNotIn("correct-api-key", sk._DASHBOARD_HTML)
