@@ -597,32 +597,40 @@ _OLLAMA_PROCESS = None
 _OLLAMA_LAST_GENERATION: dict[str, Any] = {}
 
 
+def ensure_zstd_dependency(env: dict[str, str] | None = None) -> str:
+    """Ensure the zstd extractor is installed and available on PATH."""
+    search_path = (env or os.environ).get("PATH")
+    zstd = shutil.which("zstd", path=search_path)
+    if zstd:
+        log("Verified zstd dependency: " + zstd)
+        return zstd
+    apt_get = shutil.which("apt-get", path=search_path)
+    if not apt_get:
+        raise RuntimeError(
+            "zstd is missing and apt-get is unavailable. Install zstd with your system package manager."
+        )
+    log("zstd is missing; installing it now with apt-get.")
+    run_streaming(
+        ["bash", "-lc",
+         "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y zstd"],
+        timeout=600, env=env, heartbeat_interval=30,
+        heartbeat_label="Installing zstd dependency",
+    )
+    zstd = shutil.which("zstd", path=search_path)
+    if not zstd:
+        raise RuntimeError(
+            "The zstd package installation completed, but the zstd executable is still unavailable."
+        )
+    log("Verified zstd dependency: " + zstd)
+    return zstd
+
+
 def install_ollama_if_missing(env: dict[str, str] | None = None) -> str:
     """Install zstd when needed, then install and verify the official Ollama runtime."""
     binary = shutil.which("ollama")
     if not binary:
         search_path = (env or os.environ).get("PATH")
-        zstd = shutil.which("zstd", path=search_path)
-        if not zstd:
-            apt_get = shutil.which("apt-get", path=search_path)
-            if not apt_get:
-                raise RuntimeError(
-                    "Ollama installation requires zstd, but zstd and apt-get are unavailable. "
-                    "Install zstd with your system package manager, then rerun this cell."
-                )
-            log("zstd is missing; installing the Ollama extraction dependency with apt-get.")
-            run_streaming(
-                ["bash", "-lc",
-                 "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y zstd"],
-                timeout=600, env=env, heartbeat_interval=30,
-                heartbeat_label="Installing zstd dependency",
-            )
-            zstd = shutil.which("zstd", path=search_path)
-            if not zstd:
-                raise RuntimeError(
-                    "The zstd package installation completed, but the zstd executable is still unavailable."
-                )
-        log("Verified zstd dependency: " + zstd)
+        ensure_zstd_dependency(env)
         run_streaming(["bash", "-lc", "curl -fsSL https://ollama.com/install.sh | sh"],
                       timeout=1800, env=env, heartbeat_interval=30,
                       heartbeat_label="Official Ollama installation")
