@@ -53,6 +53,25 @@ class OllamaKaggleTests(unittest.TestCase):
         self.assertIn('importlib.import_module("scripts.strata_kaggle")', source)
         self.assertNotIn("importlib.reload(sk)", source)
 
+    def test_notebook_load_cell_installs_and_verifies_zstd(self):
+        source = "".join(next(c for c in self.notebook["cells"] if c.get("id") == "load")["source"])
+        self.assertIn("ZSTD_PATH = sk.ensure_zstd_dependency()", source)
+        self.assertIn('print("Verified zstd dependency:", ZSTD_PATH)', source)
+
+    def test_ensure_zstd_dependency_installs_and_verifies_package(self):
+        with patch.object(sk.shutil, "which", side_effect=["", "/usr/bin/apt-get", "/usr/bin/zstd"]), \
+             patch.object(sk, "run_streaming") as stream:
+            result = sk.ensure_zstd_dependency({"PATH": "/usr/bin"})
+        self.assertEqual(result, "/usr/bin/zstd")
+        self.assertIn("apt-get install -y zstd", stream.call_args.args[0][2])
+
+    def test_ensure_zstd_dependency_skips_install_when_present(self):
+        with patch.object(sk.shutil, "which", return_value="/usr/bin/zstd"), \
+             patch.object(sk, "run_streaming") as stream:
+            result = sk.ensure_zstd_dependency()
+        self.assertEqual(result, "/usr/bin/zstd")
+        stream.assert_not_called()
+
     def test_notebook_code_cells_parse(self):
         for i, cell in enumerate(self.notebook["cells"], start=1):
             if cell["cell_type"] == "code":
