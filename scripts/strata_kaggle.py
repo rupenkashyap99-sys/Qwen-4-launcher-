@@ -800,6 +800,30 @@ def _public_path_allowed(path: str) -> bool:
 
 _DASHBOARD_SESSIONS: dict[str, float] = {}
 _DASHBOARD_SESSION_TTL = 12 * 60 * 60
+_DASHBOARD_TPS_SNAPSHOTS: dict[str, tuple[float, float]] = {}
+_DASHBOARD_TPS_LOCK = threading.Lock()
+
+
+def _dashboard_generation_tps(session_token: str, metrics: dict[str, Any],
+                              now: float | None = None) -> float | None:
+    """Calculate measured aggregate output tokens/sec from Prometheus counter deltas."""
+    counters = [float(value) for name, value in metrics.items()
+                if name.endswith("generation_tokens_total")]
+    if not counters:
+        return None
+    total = sum(counters)
+    sampled_at = time.monotonic() if now is None else float(now)
+    key = session_token or "__default__"
+    with _DASHBOARD_TPS_LOCK:
+        previous = _DASHBOARD_TPS_SNAPSHOTS.get(key)
+        _DASHBOARD_TPS_SNAPSHOTS[key] = (sampled_at, total)
+    if previous is None:
+        return None
+    elapsed = sampled_at - previous[0]
+    delta = total - previous[1]
+    if elapsed <= 0 or delta < 0:
+        return None
+    return delta / elapsed
 
 _DASHBOARD_HTML = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -831,6 +855,7 @@ input,textarea{width:100%}button{cursor:pointer;background:#236b52;border-color:
 <div class="metric"><small>MODEL</small><strong id="model" style="font-size:15px;overflow-wrap:anywhere">—</strong><small>Loaded model ID</small></div>
 <div class="metric"><small>GPU COUNT</small><strong id="gpucount">—</strong><small>Visible NVIDIA GPUs</small></div>
 <div class="metric"><small>OUTPUT TOKENS</small><strong id="tokens">—</strong><small>Generated tokens total</small></div>
+ <div class="metric"><small>LIVE OUTPUT SPEED</small><strong id="tps">Sampling…</strong><small>Measured aggregate tok/s · 5s refresh</small></div>
 <div class="metric"><small>RUNNING REQUESTS</small><strong id="running">—</strong><small>Current requests</small></div>
 <div class="metric"><small>WAITING REQUESTS</small><strong id="waiting">—</strong><small>Queue depth</small></div>
 </div>
@@ -847,7 +872,7 @@ const $=id=>document.getElementById(id);
 function message(role,text){const el=document.createElement('div');el.className='msg '+role;el.textContent=text;$('chatlog').appendChild(el);$('chatlog').scrollTop=$('chatlog').scrollHeight;return el}
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','Authorization':'Bearer '+sessionToken},body:body?JSON.stringify(body):undefined,cache:'no-store'});const d=await r.json().catch(()=>({error:'Invalid server response'}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
 $('loginform').addEventListener('submit',async e=>{e.preventDefault();$('loginbtn').disabled=true;$('loginerror').textContent='Checking key…';try{const r=await fetch('/dashboard/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({api_key:$('apikey').value})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Invalid API key');sessionToken=d.token;$('apikey').value='';$('login').classList.add('hidden');$('app').classList.remove('hidden');$('connection').textContent='CONNECTED';$('connection').className='pill';await refresh();setInterval(refresh,5000)}catch(err){$('loginerror').textContent=err.message}finally{$('loginbtn').disabled=false}});
-async function refresh(){try{const d=await api('/dashboard/status');$('server').textContent=d.server?'ONLINE':'OFFLINE';$('server').className=d.server?'ok':'error';$('model').textContent=(d.models||[]).join(', ')||'Not detected';$('gpucount').textContent=(d.gpus||[]).length;$('tokens').textContent=d.metrics?.generation_tokens_total??'—';$('running').textContent=d.metrics?.num_requests_running??'—';$('waiting').textContent=d.metrics?.num_requests_waiting??'—';$('updated').textContent='Updated '+new Date().toLocaleTimeString();$('gpus').replaceChildren();(d.gpus||[]).forEach(g=>{const box=document.createElement('div');box.className='gpu';const total=g.memory_total_mib||0,used=g.memory_used_mib||0,pct=total?Math.min(100,used/total*100):0;box.innerHTML='';const name=document.createElement('strong');name.textContent='GPU '+g.index+' · '+g.name;const info=document.createElement('div');info.className='muted';info.textContent=used+' / '+total+' MiB VRAM · '+g.utilization_percent+'% utilization · '+(g.temperature_c??'—')+'°C';const bar=document.createElement('div');bar.className='bar';const fill=document.createElement('i');fill.style.width=pct+'%';bar.appendChild(fill);box.append(name,info,bar);$('gpus').appendChild(box)})}catch(err){$('updated').textContent='Monitoring error: '+err.message}}
+async function refresh(){try{const d=await api('/dashboard/status');$('server').textContent=d.server?'ONLINE':'OFFLINE';$('server').className=d.server?'ok':'error';$('model').textContent=(d.models||[]).join(', ')||'Not detected';$('gpucount').textContent=(d.gpus||[]).length;$('tokens').textContent=d.metrics?.generation_tokens_total??'—';const tps=d.metrics?.dashboard_generation_tokens_per_second;$('tps').textContent=Number.isFinite(tps)?tps.toFixed(1)+' tok/s':'Sampling…';$('running').textContent=d.metrics?.num_requests_running??'—';$('waiting').textContent=d.metrics?.num_requests_waiting??'—';$('updated').textContent='Updated '+new Date().toLocaleTimeString();$('gpus').replaceChildren();(d.gpus||[]).forEach(g=>{const box=document.createElement('div');box.className='gpu';const total=g.memory_total_mib||0,used=g.memory_used_mib||0,pct=total?Math.min(100,used/total*100):0;box.innerHTML='';const name=document.createElement('strong');name.textContent='GPU '+g.index+' · '+g.name;const info=document.createElement('div');info.className='muted';info.textContent=used+' / '+total+' MiB VRAM · '+g.utilization_percent+'% utilization · '+(g.temperature_c??'—')+'°C';const bar=document.createElement('div');bar.className='bar';const fill=document.createElement('i');fill.style.width=pct+'%';bar.appendChild(fill);box.append(name,info,bar);$('gpus').appendChild(box)})}catch(err){$('updated').textContent='Monitoring error: '+err.message}}
 $('chatform').addEventListener('submit',async e=>{e.preventDefault();const prompt=$('prompt').value.trim();if(!prompt)return;$('prompt').value='';message('user',prompt);const pending=message('assistant','Generating…');$('send').disabled=true;try{const d=await api('/dashboard/chat',{message:prompt,history:chatHistory});pending.textContent=d.response||'(No response)';chatHistory.push({role:'user',content:prompt},{role:'assistant',content:d.response||''});if(chatHistory.length>40)chatHistory=chatHistory.slice(-40)}catch(err){pending.textContent='Error: '+err.message;pending.className='msg assistant error'}finally{$('send').disabled=false}});
 </script></body></html>"""
 
@@ -874,7 +899,7 @@ def _dashboard_session_valid(token: str) -> bool:
     return True
 
 
-def _dashboard_status(api_port: int = 8000) -> dict[str, Any]:
+def _dashboard_status(api_port: int = 8000, session_token: str = "") -> dict[str, Any]:
     """Return real local hardware and vLLM metrics for an authenticated dashboard session."""
     import requests
     health = requests.get(f"http://127.0.0.1:{api_port}/health", timeout=8)
@@ -887,6 +912,7 @@ def _dashboard_status(api_port: int = 8000) -> dict[str, Any]:
         metrics = metrics_result.get("metrics", {})
     except Exception:
         metrics = {}
+    metrics["dashboard_generation_tokens_per_second"] = _dashboard_generation_tps(session_token, metrics)
     hardware = hardware_summary()
     return {"server": bool(health.ok and models), "models": models,
             "gpus": hardware.get("gpus", []), "metrics": metrics,
@@ -1001,7 +1027,7 @@ def start_public_proxy(api_port: int = 8000, proxy_port: int | None = None) -> i
                     return
                 try:
                     if path == "/dashboard/status" and self.command == "GET":
-                        send_json(200, _dashboard_status(api_port))
+                        send_json(200, _dashboard_status(api_port, session_token=session_token))
                     elif path == "/dashboard/chat" and self.command == "POST":
                         payload = json.loads(body or b"{}")
                         answer = _dashboard_chat(payload.get("message", ""), api_port, history=payload.get("history"))
@@ -1215,7 +1241,7 @@ def read_vllm_metrics(api_port: int = 8000) -> dict[str, Any]:
     wanted = ("prompt_tokens_total", "generation_tokens_total", "request_success_total",
               "time_to_first_token_seconds_sum", "time_to_first_token_seconds_count",
               "request_latency_seconds_sum", "request_latency_seconds_count",
-              "time_per_output_token_seconds_sum", "kv_cache_usage_perc",
+              "time_per_output_token_seconds_sum", "time_per_output_token_seconds_count", "kv_cache_usage_perc",
               "num_requests_running", "num_requests_waiting")
     metrics: dict[str, Any] = {}
     for line in response.text.splitlines():
