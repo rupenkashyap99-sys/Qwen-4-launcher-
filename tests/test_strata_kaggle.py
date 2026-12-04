@@ -47,6 +47,12 @@ class OllamaKaggleTests(unittest.TestCase):
              "markdown", "markdown", "code"],
         )
 
+    def test_notebook_loads_main_helper_without_reloading_removed_module(self):
+        source = "".join(next(c for c in self.notebook["cells"] if c.get("id") == "load")["source"])
+        self.assertIn('REPO_BRANCH = "main"', source)
+        self.assertIn('importlib.import_module("scripts.strata_kaggle")', source)
+        self.assertNotIn("importlib.reload(sk)", source)
+
     def test_notebook_code_cells_parse(self):
         for i, cell in enumerate(self.notebook["cells"], start=1):
             if cell["cell_type"] == "code":
