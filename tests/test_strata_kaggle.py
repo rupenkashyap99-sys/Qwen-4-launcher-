@@ -160,7 +160,7 @@ class VllmKaggleTests(unittest.TestCase):
             (root / "config.json").write_text("{}", encoding="utf-8")
             (root / "tokenizer_config.json").write_text("{}", encoding="utf-8")
             with patch.object(sk, "validate_tensor_parallel", return_value=(2, [0, 1])), \
-                 patch.object(sk, "verify_model_config", return_value={}), \
+                 patch.object(sk, "verify_model_config", return_value={"weight_size_gb": 37.5}), \
                  patch.object(sk, "VLLM_LOG", root / "vllm.log"), \
                  patch.object(sk.subprocess, "Popen") as popen:
                 sk.launch_vllm("org/model", root, 65536, 2, False, 0.9, 2, "fp8", 8000, "secret")
