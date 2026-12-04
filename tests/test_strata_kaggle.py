@@ -283,6 +283,32 @@ class VllmKaggleTests(unittest.TestCase):
                      "/%2fv1/models", "/v1/%5cinvocations"):
             self.assertFalse(sk._public_path_allowed(path))
 
+    def test_quick_tunnel_uses_http2_ipv4_and_verifies_public_health(self):
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "cloudflared.log"
+            process = MagicMock()
+            process.poll.return_value = None
+
+            def start_process(command, **kwargs):
+                kwargs["stdout"].write("INF quick tunnel https://abc-123.trycloudflare.com\\n")
+                kwargs["stdout"].flush()
+                return process
+
+            with patch("requests.get", return_value=MagicMock(ok=True)), \\
+                 patch.object(sk, "start_public_proxy", return_value=8123), \\
+                 patch.object(sk, "install_cloudflared_if_missing"), \\
+                 patch.object(sk, "CLOUDFLARED_BIN", Path(td) / "cloudflared"), \\
+                 patch.object(sk.subprocess, "Popen", side_effect=start_process) as popen, \\
+                 patch.object(sk.time, "sleep"):
+                url = sk.start_quick_tunnel(log_path=log_path, api_port=8000)
+
+            command = popen.call_args.args[0]
+            self.assertEqual(url, "https://abc-123.trycloudflare.com")
+            self.assertIn("--protocol", command)
+            self.assertEqual(command[command.index("--protocol") + 1], "http2")
+            self.assertIn("--edge-ip-version", command)
+            self.assertEqual(command[command.index("--edge-ip-version") + 1], "4")
+
     def test_cloudflare_url_detection(self):
         self.assertEqual(sk._extract_tunnel_url("ready https://abc-123.trycloudflare.com"),
                          "https://abc-123.trycloudflare.com")
