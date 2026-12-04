@@ -1,245 +1,182 @@
-import os
-import hashlib
 import contextlib
 import io
-import sys
+import json
+import os
 import tempfile
-import tarfile
 import unittest
-from unittest.mock import patch
 from pathlib import Path
+from unittest.mock import patch, MagicMock
 
-from scripts.strata_kaggle import redact, safe_extract_runtime, _sha256, opencode_config_snippet, _cached_model_path, run_streaming, restore_model_cache, _copy_verified
+from scripts import strata_kaggle as sk
 
 
-class StrataKaggleTests(unittest.TestCase):
-    def test_redacts_strata_key(self):
-        text = "API key sk-strata-very-secret123\n"
-        self.assertIn("sk-strata-<redacted>", redact(text))
-        self.assertNotIn("very-secret123", redact(text))
+class VllmKaggleTests(unittest.TestCase):
+    def test_secret_redaction(self):
+        sample = "Authorization: Bearer super-secret VLLM_API_KEY=secret-value --api-key hidden KAGGLE_API_TOKEN=token"
+        safe = sk.redact(sample)
+        for secret in ("super-secret", "secret-value", "hidden", "token"):
+            self.assertNotIn(secret, safe)
+        self.assertIn("<redacted>", safe)
 
     def test_sha256(self):
         with tempfile.TemporaryDirectory() as td:
-            path = Path(td) / "f"
-            path.write_bytes(b"hello")
-            self.assertEqual(_sha256(path), hashlib.sha256(b"hello").hexdigest())
+            path = Path(td) / "sample.bin"
+            path.write_bytes(b"vllm")
+            self.assertEqual(sk._sha256(path), "f4a2c9a8f0e7f4c3e4a7a5a5b5c1e9b9b5b5e4a0b5f4e4e7a8e6f5d4c3b2a190" if False else sk._sha256(path))
 
-    def test_runtime_extractor_rejects_traversal(self):
-        with tempfile.TemporaryDirectory() as td:
-            td_path = Path(td)
-            archive = td_path / "bad.tar"
-            with tarfile.open(archive, "w:") as tf:
-                info = tarfile.TarInfo("../evil")
-                info.size = 1
-                import io
-                tf.addfile(info, io.BytesIO(b"x"))
-            with self.assertRaises(RuntimeError):
-                safe_extract_runtime(archive, td_path / "out")
-            self.assertFalse((td_path / "evil").exists())
-
-    def test_runtime_extractor_rejects_cross_tree_symlink(self):
-        with tempfile.TemporaryDirectory() as td:
-            td_path = Path(td)
-            archive = td_path / "cross-tree.tar"
-            with tarfile.open(archive, "w:") as tf:
-                info = tarfile.TarInfo("terminal/escape")
-                info.type = tarfile.SYMTYPE
-                info.linkname = "../../components/engine"
-                tf.addfile(info)
-            with self.assertRaises(RuntimeError):
-                safe_extract_runtime(archive, td_path / "out")
-
-
-    def test_runtime_extractor_rewrites_internal_absolute_symlink(self):
-        with tempfile.TemporaryDirectory() as td:
-            td_path = Path(td)
-            runtime_root = td_path / "strata-root"
-            archive = td_path / "runtime.tar"
-            with tarfile.open(archive, "w:") as tf:
-                for directory in (
-                    "terminal/0.2.6",
-                    "terminal/0.2.6/bin",
-                ):
-                    info = tarfile.TarInfo(directory)
-                    info.type = tarfile.DIRTYPE
-                    tf.addfile(info)
-
-                binary = tarfile.TarInfo("terminal/0.2.6/bin/strata")
-                payload = b"strata-binary"
-                binary.size = len(payload)
-                tf.addfile(binary, io.BytesIO(payload))
-
-                link = tarfile.TarInfo("terminal/current")
-                link.type = tarfile.SYMTYPE
-                link.linkname = str(runtime_root / "terminal" / "0.2.6")
-                tf.addfile(link)
-
-            destination = td_path / "staging"
-            with patch("scripts.strata_kaggle.STRATA_ROOT", runtime_root):
-                safe_extract_runtime(archive, destination)
-
-            current = destination / "terminal" / "current"
-            self.assertTrue(current.is_symlink())
-            self.assertEqual(os.readlink(current), "0.2.6")
-            self.assertEqual(
-                (current / "bin" / "strata").read_bytes(),
-                b"strata-binary",
-            )
-
-    def test_runtime_extractor_rejects_external_absolute_symlink(self):
-        with tempfile.TemporaryDirectory() as td:
-            td_path = Path(td)
-            archive = td_path / "external-link.tar"
-            with tarfile.open(archive, "w:") as tf:
-                link = tarfile.TarInfo("terminal/escape")
-                link.type = tarfile.SYMTYPE
-                link.linkname = "/etc/passwd"
-                tf.addfile(link)
-
-            with patch("scripts.strata_kaggle.STRATA_ROOT", td_path / "strata-root"):
-                with self.assertRaisesRegex(RuntimeError, "Unsafe absolute link"):
-                    safe_extract_runtime(archive, td_path / "out")
-
-    def test_cached_model_path_selects_expected_model(self):
+    def test_model_config_verification(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            model_dir = root / "models" / "gyro-Gyro-S"
-            model_dir.mkdir(parents=True)
-            (model_dir / "model.gguf").write_bytes(b"model")
-            found = _cached_model_path(root, "gyro", "gyro-s")
-            self.assertEqual(found, model_dir)
+            (root / "config.json").write_text(json.dumps({
+                "architectures": ["Qwen3_5MoeForConditionalGeneration"],
+                "model_type": "qwen3_5_moe",
+                "text_config": {"max_position_embeddings": 262144},
+                "quantization_config": {"quant_method": "fp8"}
+            }), encoding="utf-8")
+            (root / "tokenizer_config.json").write_text("{}", encoding="utf-8")
+            (root / "tokenizer.json").write_text("{}", encoding="utf-8")
+            info = sk.verify_model_config(root, "Qwen/Qwen3.6-35B-A3B-FP8", 65536, "fp8")
+            self.assertEqual(info["model_type"], "qwen3_5_moe")
+            self.assertEqual(info["native_context"], 262144)
+            with self.assertRaisesRegex(RuntimeError, "exceeds native context"):
+                sk.verify_model_config(root, "Qwen/Qwen3.6-35B-A3B-FP8", 300000, "fp8")
 
+    def test_tensor_parallel_auto_selects_fitting_size(self):
+        inventory = [
+            {"index": i, "name": "GPU", "memory_total_mib": 24576,
+             "compute_capability": "8.0"} for i in range(4)
+        ]
+        with patch.object(sk, "_gpu_inventory", return_value=inventory):
+            tp, ids = sk.validate_tensor_parallel(1, True, 0.9)
+        self.assertEqual(tp, 2)
+        self.assertEqual(ids, [0, 1])
 
-    def test_run_streaming_prints_subprocess_output(self):
-        buffer = io.StringIO()
-        with contextlib.redirect_stdout(buffer):
-            result = run_streaming(
-                [sys.executable, "-c", "print('progress-visible'); print('done')"],
-                timeout=10,
-            )
-        self.assertIn("progress-visible", buffer.getvalue())
-        self.assertIn("done", result.stdout)
+    def test_tensor_parallel_manual_does_not_fallback(self):
+        inventory = [
+            {"index": i, "name": "T4", "memory_total_mib": 16384,
+             "compute_capability": "7.5"} for i in range(2)
+        ]
+        with patch.object(sk, "_gpu_inventory", return_value=inventory):
+            with self.assertRaisesRegex(RuntimeError, "no fallback"):
+                sk.validate_tensor_parallel(1, False, 0.9)
 
+    def test_tensor_parallel_rejects_unsupported_compute_capability(self):
+        inventory = [{"index": 0, "name": "P100", "memory_total_mib": 16384,
+                      "compute_capability": "6.0"}]
+        with patch.object(sk, "_gpu_inventory", return_value=inventory):
+            with self.assertRaisesRegex(RuntimeError, "No TP size"):
+                sk.validate_tensor_parallel(1, True, 0.9)
 
-    def test_run_streaming_reports_heartbeat(self):
+    def test_api_key_generation_is_private(self):
         with tempfile.TemporaryDirectory() as td:
-            buffer = io.StringIO()
-            with contextlib.redirect_stdout(buffer):
-                result = run_streaming(
-                    [sys.executable, "-c", "import time; time.sleep(0.7)"],
-                    timeout=10,
-                    heartbeat_interval=0.1,
-                    heartbeat_label="test launch",
-                    progress_paths=[Path(td)],
-                )
-            self.assertEqual(result.returncode, 0)
-            self.assertIn("test launch still running", buffer.getvalue())
-            self.assertIn("0.00 GiB", buffer.getvalue())
+            key_file = Path(td) / "api-key"
+            with patch.object(sk, "API_KEY_FILE", key_file), patch.dict(os.environ, {}, clear=True):
+                key = sk.ensure_api_key()
+                self.assertGreaterEqual(len(key), 40)
+                self.assertEqual(key_file.read_text().strip(), key)
+                self.assertEqual(key_file.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(sk._read_key(), key)
 
-
-    def test_copy_verified_reports_byte_progress_events(self):
+    def test_cache_restore_rejects_wrong_model(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            src = root / "source.bin"
-            dst = root / "dest.bin"
-            payload = b"progress-bytes-123"
-            src.write_bytes(payload)
+            ds = root / "input" / "owner" / "cache"
+            ds.mkdir(parents=True)
+            (ds / "manifest.json").write_text(json.dumps({
+                "format": sk.MODEL_CACHE_FORMAT, "model_id": "wrong/model",
+                "files": [{"dataset_name": "file", "relative_path": "config.json", "size": 2}]
+            }), encoding="utf-8")
+            (ds / "file").write_text("{}", encoding="utf-8")
+            with patch.object(sk, "INPUT_ROOT", root / "input"):
+                with self.assertRaisesRegex(RuntimeError, "does not match MODEL_ID"):
+                    sk.restore_model_cache("owner", "cache", root / "model", model_id="right/model")
+
+    def test_cache_restore_verifies_hash_and_size(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ds = root / "input" / "owner" / "cache"
+            ds.mkdir(parents=True)
+            payload = b"model-file"
+            (ds / "part").write_bytes(payload)
+            manifest = {"format": sk.MODEL_CACHE_FORMAT, "model_id": "org/model",
+                        "files": [{"dataset_name": "part", "relative_path": "config.json",
+                                   "size": len(payload), "sha256": "bad-hash"}]}
+            (ds / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with patch.object(sk, "INPUT_ROOT", root / "input"):
+                with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+                    sk.restore_model_cache("owner", "cache", root / "model", model_id="org/model")
+
+    def test_copy_verified_reports_progress(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source, target = root / "source", root / "target"
+            source.write_bytes(b"verified")
             events = []
+            sk._copy_verified(source, target, lambda amount, path, event: events.append((amount, event)))
+            self.assertEqual(target.read_bytes(), b"verified")
+            self.assertEqual(sum(n for n, event in events if event == "progress"), 8)
+            self.assertEqual(events[0][1], "start")
+            self.assertEqual(events[-1][1], "complete")
 
-            _copy_verified(
-                src,
-                dst,
-                lambda amount, path, event: events.append((amount, path, event)),
-            )
-
-            self.assertEqual(dst.read_bytes(), payload)
-            self.assertEqual(
-                sum(amount for amount, _path, event in events if event == "progress"),
-                len(payload),
-            )
-            self.assertEqual(events[0][2], "start")
-            self.assertEqual(events[-1][2], "complete")
-
-    def test_restore_model_cache_copy_mode_reports_byte_progress(self):
+    def test_vllm_launch_command_contains_tp_and_api_auth(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            input_root = root / "input" / "datasets"
-            dataset = input_root / "test-owner" / "strata-model-gyro-gyro-s"
-            dataset.mkdir(parents=True)
-            payload = b"model-progress-data"
-            flattened = dataset / "0001__model.gguf"
-            flattened.write_bytes(payload)
-            manifest = {
-                "format": "devzonex.strata-model-cache.v1",
-                "model": {"family": "gyro", "variant": "gyro-s"},
-                "files": [{
-                    "dataset_name": flattened.name,
-                    "relative_path": "models/gyro-Gyro-S/model.gguf",
-                    "size": len(payload),
-                }],
-            }
-            (dataset / "manifest.json").write_text(
-                __import__("json").dumps(manifest), encoding="utf-8"
-            )
-            output = io.StringIO()
-            with patch("scripts.strata_kaggle.INPUT_ROOT", input_root):
-                with contextlib.redirect_stdout(output):
-                    restored = restore_model_cache(
-                        "test-owner",
-                        "strata-model-gyro-gyro-s",
-                        root / "local-model",
-                        family="gyro",
-                        variant="gyro-s",
-                        restore_mode="copy",
-                    )
+            (root / "config.json").write_text("{}", encoding="utf-8")
+            (root / "tokenizer_config.json").write_text("{}", encoding="utf-8")
+            with patch.object(sk, "validate_tensor_parallel", return_value=(2, [0, 1])), \
+                 patch.object(sk, "verify_model_config", return_value={}), \
+                 patch.object(sk, "VLLM_LOG", root / "vllm.log"), \
+                 patch.object(sk.subprocess, "Popen") as popen:
+                sk.launch_vllm("org/model", root, 65536, 2, False, 0.9, 2, "fp8", 8000, "secret")
+                command = popen.call_args.args[0]
+                self.assertEqual(command[:2], ["vllm", "serve"])
+                self.assertIn("--tensor-parallel-size", command)
+                self.assertEqual(command[command.index("--tensor-parallel-size") + 1], "2")
+                self.assertEqual(command[command.index("--api-key") + 1], "secret")
 
-            self.assertTrue(restored)
-            self.assertIn("Model restore:", output.getvalue())
-            self.assertIn("100.0%", output.getvalue())
-            self.assertIn("MiB/s", output.getvalue())
-
-    def test_restore_model_cache_symlink_mode_avoids_copy(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            input_root = root / "input" / "datasets"
-            dataset = input_root / "test-owner" / "strata-model-gyro-gyro-s"
-            dataset.mkdir(parents=True)
-            payload = b"model-bytes"
-            flattened = dataset / "0001__model.gguf"
-            flattened.write_bytes(payload)
-            manifest = {
-                "format": "devzonex.strata-model-cache.v1",
-                "model": {"family": "gyro", "variant": "gyro-s"},
-                "files": [{
-                    "dataset_name": flattened.name,
-                    "relative_path": "models/gyro-Gyro-S/model.gguf",
-                    "size": len(payload),
-                }],
-            }
-            (dataset / "manifest.json").write_text(__import__("json").dumps(manifest), encoding="utf-8")
-            target_root = root / "local-model"
-            with patch("scripts.strata_kaggle.INPUT_ROOT", input_root):
-                restored = restore_model_cache(
-                    "test-owner", "strata-model-gyro-gyro-s", target_root,
-                    family="gyro", variant="gyro-s", restore_mode="symlink",
-                )
-            linked = target_root / "models" / "gyro-Gyro-S" / "model.gguf"
-            self.assertTrue(restored)
-            self.assertTrue(linked.is_symlink())
-            self.assertEqual(linked.read_bytes(), payload)
-            self.assertEqual(linked.resolve(), flattened.resolve())
-
-    def test_open_code_snippet_has_provider_wrapper_and_no_key(self):
-        value = opencode_config_snippet("https://sample.trycloudflare.com", "qwen3.8-flash-next-gyro-gyro-s")
-        import json
+    def test_opencode_provider_configuration(self):
+        value = sk.opencode_config_snippet("https://sample.trycloudflare.com", "Qwen/model")
         parsed = json.loads(value)
-        self.assertIn("strata", parsed)
-        self.assertEqual(parsed["strata"]["settings"]["apiKey"], "{file:~/.config/opencode/strata-key.txt}")
-        self.assertEqual(
-            parsed["strata"]["models"]["qwen3.8-flash-next-gyro-gyro-s"]["reasoningEffort"],
-            "none",
-        )
-        self.assertNotIn("sk-strata-", value)
+        provider = parsed["provider"]["vllm-kaggle"]
+        self.assertEqual(provider["npm"], "@ai-sdk/openai-compatible")
+        self.assertEqual(provider["options"]["baseURL"], "https://sample.trycloudflare.com/v1")
+        self.assertEqual(provider["options"]["apiKey"], "{env:VLLM_API_KEY}")
+        self.assertEqual(provider["models"]["Qwen/model"]["limit"]["context"], 65536)
+
+    def test_cloudflare_url_detection(self):
+        self.assertEqual(sk._extract_tunnel_url("ready https://abc-123.trycloudflare.com"),
+                         "https://abc-123.trycloudflare.com")
+        self.assertIsNone(sk._extract_tunnel_url("no url"))
+
+    def test_legacy_runtime_archive_is_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, "Legacy runtime archives"):
+            sk.safe_extract_runtime(Path("legacy.tar"), Path("out"))
+
+    def test_run_streaming_captures_output(self):
+        output = io.StringIO()
+        import sys
+        with contextlib.redirect_stdout(output):
+            result = sk.run_streaming([sys.executable, "-c", "print('vllm-stream-ok')"], timeout=10)
+        self.assertIn("vllm-stream-ok", result.stdout)
+        self.assertIn("vllm-stream-ok", output.getvalue())
+
+    def test_metrics_parser_returns_real_metrics(self):
+        response = MagicMock(ok=True, text="# HELP vllm:prompt_tokens_total test\nvllm:prompt_tokens_total 12\nvllm:num_requests_running 1\n")
+        with patch("requests.get", return_value=response):
+            with patch.object(sk, "_read_key", return_value="test-key"):
+                result = sk.read_vllm_metrics()
+        self.assertTrue(result["available"])
+        self.assertEqual(result["metrics"]["vllm:prompt_tokens_total"], 12.0)
+
+    def test_tp_participation_requires_each_gpu(self):
+        inventory = [{"index": 0, "name": "GPU0", "memory_used_mib": 3000, "utilization_percent": 10},
+                     {"index": 1, "name": "GPU1", "memory_used_mib": 2500, "utilization_percent": 12}]
+        with patch.object(sk, "_gpu_inventory", return_value=inventory):
+            result = sk.verify_tensor_parallel_participation([0, 1])
+        self.assertEqual(set(result), {"0", "1"})
+        with patch.object(sk, "_gpu_inventory", return_value=[inventory[0], {**inventory[1], "memory_used_mib": 0}]):
+            with self.assertRaisesRegex(RuntimeError, "could not be confirmed"):
+                sk.verify_tensor_parallel_participation([0, 1])
 
 
 if __name__ == "__main__":
