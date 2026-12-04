@@ -8,7 +8,7 @@ The **Open in Kaggle** badge imports the existing notebook. It does not grant ac
 - [ ] Enable Internet and select dual NVIDIA T4 GPUs.
 - [ ] Add Kaggle Secret `KAGGLE_API_TOKEN` and enable notebook access.
 - [ ] Set `KAGGLE_USERNAME` in the configuration cell.
-- [ ] Keep the exact source tag `qwen3.6:35b-a3b-coding` and served alias `qwen3.6-35b-coding-64k`.
+- [ ] Keep the exact source tag `qwen3.6:35b-a3b-coding`, GGUF Q4_K_M quantization and served alias `qwen3.6-35b-coding-64k`.
 - [ ] Review the upstream model license before enabling private cache upload.
 - [ ] Run the existing 21 cells in order and review the Ollama GPU preflight.
 - [ ] Confirm `/api/show` verifies `num_ctx 65536`.
@@ -16,7 +16,7 @@ The **Open in Kaggle** badge imports the existing notebook. It does not grant ac
 
 ## Dual-T4 and context
 
-The Ollama library lists the source model at approximately 23–24 GB and reports 256K native context. The launcher requests 65,536 context through a Modelfile. Model weights, runtime overhead and KV cache must all fit in the available VRAM. Dual T4 does not guarantee a 64K run.
+The Ollama library lists the source model at approximately 23–24 GB in GGUF Q4_K_M and reports 256K native context. The helper verifies model family, GGUF format, tokenizer metadata, chat template and quantization before loading. The launcher requests 65,536 context through a Modelfile. Model weights, runtime overhead and KV cache must all fit in the available VRAM. Dual T4 does not guarantee a 64K run.
 
 Ollama performs automatic layer placement; this is not vLLM tensor parallelism. After inference, the helper inspects compute-process PIDs and GPU UUIDs and requires Ollama runner memory allocations on both devices before reporting dual-GPU placement as verified.
 
