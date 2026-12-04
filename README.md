@@ -74,11 +74,22 @@ These checks are conservative planning checks, not a substitute for actual Kaggl
 - Leave `API_KEY = None` to generate a random key; do not put a key into notebook source.
 - Keep `I_CONFIRM_MODEL_LICENSE_AND_PRIVATE_STORAGE = False` unless you have reviewed and accepted the model terms for a private copy.
 
-### 2. Run cells in order
+### 2. Run the notebook checks
 
-Run all 21 cells from top to bottom. Review the launch plan before starting vLLM. Wait for local health, API authentication, public tunnel and actual generation checks to pass before connecting OpenCode.
+Run the setup, launch, API-verification, cache and OpenCode-configuration cells in order. The six-hour monitoring cell is optional—skip it until after the endpoint is in use, otherwise it will keep the notebook busy. Review the launch plan before starting vLLM. Wait for local health, API authentication, public tunnel, authenticated generation and GPU-participation checks to pass before connecting OpenCode.
 
-### 3. Private cache datasets
+### 3. Verify OpenCode from your desktop
+
+After setting `VLLM_API_KEY` in the same shell/session that launches OpenCode and merging the generated provider object into your existing config, run:
+
+```bash
+opencode models vllm-kaggle
+opencode run --model vllm-kaggle/Qwen/Qwen3.6-35B-A3B-FP8 "Reply exactly: OpenCode to Kaggle vLLM connection verified."
+```
+
+The first command must list the configured model; the second must return the requested response. This is a separate desktop-client test and is not proven by the Kaggle-side API smoke test alone. See [OpenCode setup](docs/opencode-setup.md).
+
+### 4. Private cache datasets
 
 The notebook stores two separate datasets:
 
