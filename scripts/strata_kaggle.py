@@ -1,4 +1,4 @@
-"""Guided Kaggle helpers for running Qwen models with vLLM safely."""
+"""Structure-preserving Kaggle helpers for Qwen3.6 through the Ollama runtime."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -1502,6 +1502,8 @@ def start_ollama_server(models_dir: Path | None = None, port: int = OLLAMA_PORT)
                 raise RuntimeError("An Ollama server already responds on this port, but its model-store path cannot be verified. Stop it explicitly before retrying.")
             if Path(configured).resolve()!=models_dir.resolve():
                 raise RuntimeError("An Ollama daemon is already using a different OLLAMA_MODELS directory: "+configured)
+            if configured_host and not configured_host.startswith(("127.0.0.1:","localhost:")):
+                raise RuntimeError("Existing Ollama daemon is not loopback-only: "+configured_host)
             log("Reusing existing loopback Ollama server with the configured model store.")
             os.environ.update({k: v for k, v in env.items() if k.startswith("OLLAMA_")})
             return "reused existing Ollama server"
@@ -1653,6 +1655,8 @@ def restore_ollama_model_cache(owner: str, slug: str, model_store: Path) -> bool
     if manifest.get("format") != "ollama.model-store.v1":
         log("Attached model cache is not an Ollama model store; refusing to treat it as one.")
         return False
+    if manifest.get("model") != OLLAMA_SOURCE_MODEL:
+        raise RuntimeError("Attached Ollama cache belongs to a different source model tag.")
     files = manifest.get("files", [])
     if not files:
         raise RuntimeError("Ollama model-store manifest is empty.")
