@@ -84,8 +84,8 @@ class VllmKaggleTests(unittest.TestCase):
         ]
         with patch.object(sk, "_gpu_inventory", return_value=inventory):
             tp, ids = sk.validate_tensor_parallel(1, True, 0.9)
-        self.assertEqual(tp, 2)
-        self.assertEqual(ids, [0, 1])
+        self.assertEqual(tp, 4)
+        self.assertEqual(ids, [0, 1, 2, 3])
 
     def test_tensor_parallel_manual_does_not_fallback(self):
         inventory = [
