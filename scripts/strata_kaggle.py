@@ -793,8 +793,133 @@ def _public_path_allowed(path: str) -> bool:
     if "\\\\" in decoded or any(part in {".", ".."} for part in decoded.split("/")):
         return False
     clean_path = "/" + "/".join(part for part in decoded.split("/") if part)
-    return clean_path == "/health" or clean_path == "/v1" or clean_path.startswith("/v1/")
+    return (clean_path in {"/", "/dashboard", "/dashboard/login", "/dashboard/status", "/dashboard/chat", "/health", "/v1"}
+            or clean_path.startswith("/v1/"))
 
+
+
+_DASHBOARD_SESSIONS: dict[str, float] = {}
+_DASHBOARD_SESSION_TTL = 12 * 60 * 60
+
+_DASHBOARD_HTML = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Qwen vLLM Dashboard</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--panel:#141c30;--line:#26334d;--muted:#9aa9c2;--green:#71e0a1;--blue:#82b5ff}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 10% 0,#18294a 0,transparent 35%),var(--bg);color:#eef4ff;font:15px system-ui,-apple-system,Segoe UI,sans-serif}
+main{max-width:1100px;margin:auto;padding:28px 18px 60px}.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:25px;margin:0}.sub,.muted{color:var(--muted)}.pill{border:1px solid var(--line);border-radius:99px;padding:7px 12px;color:var(--green);font-size:12px}
+.panel{background:linear-gradient(145deg,#172239,#111a2b);border:1px solid var(--line);border-radius:17px;padding:18px;margin-top:18px;box-shadow:0 12px 40px #0003}
+input,textarea,button{font:inherit;border-radius:10px;border:1px solid var(--line);padding:12px;background:#0b1425;color:#eef4ff}
+input,textarea{width:100%}button{cursor:pointer;background:#236b52;border-color:#328b69;font-weight:650}button:disabled{opacity:.55;cursor:wait}
+.login{max-width:470px;margin:9vh auto}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:16px}
+.metric{background:#0c1628;border:1px solid var(--line);border-radius:13px;padding:15px}.metric strong{display:block;font-size:24px;margin-top:8px}.metric small{color:var(--muted)}
+.row{display:flex;gap:10px;align-items:center}.row>*{flex:1}.gpu{padding:12px;border-top:1px solid var(--line)}.bar{height:7px;background:#26334d;border-radius:9px;overflow:hidden;margin-top:8px}.bar i{display:block;height:100%;background:var(--green)}
+#chatlog{height:330px;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:10px;background:#0b1425;border-radius:12px;margin:12px 0}
+.msg{max-width:88%;padding:11px 13px;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere}.user{align-self:flex-end;background:#214e49}.assistant{align-self:flex-start;background:#202d45}
+.hidden{display:none!important}.error{color:#ff9d9d}.ok{color:var(--green)}.chatrow{display:flex;gap:9px}.chatrow textarea{min-height:48px;max-height:120px;resize:vertical}
+@media(max-width:600px){main{padding:18px 12px}.chatrow{flex-direction:column}.chatrow button{min-height:46px}}
+</style></head><body><main>
+<header class="top"><div><h1>Qwen vLLM Control Center</h1><div class="sub">Kaggle GPU · Live inference · Private dashboard</div></div><span class="pill" id="connection">LOCKED</span></header>
+<section class="panel login" id="login">
+<h2>Dashboard sign in</h2><p class="muted">Enter the vLLM API key printed by the final Kaggle notebook cell. The key is verified server-side and is not saved in this browser.</p>
+<form id="loginform"><input id="apikey" type="password" autocomplete="off" placeholder="Paste Kaggle vLLM API key" required><p id="loginerror" class="error"></p><button id="loginbtn" type="submit">Unlock dashboard</button></form>
+</section>
+<section id="app" class="hidden">
+<div class="grid">
+<div class="metric"><small>SERVER</small><strong id="server">—</strong><small>vLLM health</small></div>
+<div class="metric"><small>MODEL</small><strong id="model" style="font-size:15px;overflow-wrap:anywhere">—</strong><small>Loaded model ID</small></div>
+<div class="metric"><small>GPU COUNT</small><strong id="gpucount">—</strong><small>Visible NVIDIA GPUs</small></div>
+<div class="metric"><small>OUTPUT TOKENS</small><strong id="tokens">—</strong><small>Generated tokens total</small></div>
+<div class="metric"><small>RUNNING REQUESTS</small><strong id="running">—</strong><small>Current requests</small></div>
+<div class="metric"><small>WAITING REQUESTS</small><strong id="waiting">—</strong><small>Queue depth</small></div>
+</div>
+<section class="panel"><div class="top"><h2>GPU monitoring</h2><span class="muted" id="updated">Waiting for metrics…</span></div><div id="gpus"></div></section>
+<section class="panel"><div class="top"><h2>Model chat</h2><span class="pill">Authenticated</span></div>
+<div id="chatlog"><div class="msg assistant">Dashboard connected. Send a message to your Kaggle-hosted model.</div></div>
+<form id="chatform" class="chatrow"><textarea id="prompt" placeholder="Message your Qwen model…" required></textarea><button id="send" type="submit">Send</button></form>
+<p class="muted">Chat requests are sent through the authenticated server gateway. Your API key is never placed in chat requests from this page.</p>
+</section>
+</section></main>
+<script>
+let sessionToken=null;
+const $=id=>document.getElementById(id);
+function message(role,text){const el=document.createElement('div');el.className='msg '+role;el.textContent=text;$('chatlog').appendChild(el);$('chatlog').scrollTop=$('chatlog').scrollHeight;return el}
+async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','Authorization':'Bearer '+sessionToken},body:body?JSON.stringify(body):undefined,cache:'no-store'});const d=await r.json().catch(()=>({error:'Invalid server response'}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
+$('loginform').addEventListener('submit',async e=>{e.preventDefault();$('loginbtn').disabled=true;$('loginerror').textContent='Checking key…';try{const r=await fetch('/dashboard/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({api_key:$('apikey').value})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Invalid API key');sessionToken=d.token;$('apikey').value='';$('login').classList.add('hidden');$('app').classList.remove('hidden');$('connection').textContent='CONNECTED';$('connection').className='pill';await refresh();setInterval(refresh,5000)}catch(err){$('loginerror').textContent=err.message}finally{$('loginbtn').disabled=false}});
+async function refresh(){try{const d=await api('/dashboard/status');$('server').textContent=d.server?'ONLINE':'OFFLINE';$('server').className=d.server?'ok':'error';$('model').textContent=(d.models||[]).join(', ')||'Not detected';$('gpucount').textContent=(d.gpus||[]).length;$('tokens').textContent=d.metrics?.generation_tokens_total??'—';$('running').textContent=d.metrics?.num_requests_running??'—';$('waiting').textContent=d.metrics?.num_requests_waiting??'—';$('updated').textContent='Updated '+new Date().toLocaleTimeString();$('gpus').replaceChildren();(d.gpus||[]).forEach(g=>{const box=document.createElement('div');box.className='gpu';const total=g.memory_total_mib||0,used=g.memory_used_mib||0,pct=total?Math.min(100,used/total*100):0;box.innerHTML='';const name=document.createElement('strong');name.textContent='GPU '+g.index+' · '+g.name;const info=document.createElement('div');info.className='muted';info.textContent=used+' / '+total+' MiB VRAM · '+g.utilization_percent+'% utilization · '+(g.temperature_c??'—')+'°C';const bar=document.createElement('div');bar.className='bar';const fill=document.createElement('i');fill.style.width=pct+'%';bar.appendChild(fill);box.append(name,info,bar);$('gpus').appendChild(box)})}catch(err){$('updated').textContent='Monitoring error: '+err.message}}
+$('chatform').addEventListener('submit',async e=>{e.preventDefault();const prompt=$('prompt').value.trim();if(!prompt)return;$('prompt').value='';message('user',prompt);const pending=message('assistant','Generating…');$('send').disabled=true;try{const d=await api('/dashboard/chat',{message:prompt});pending.textContent=d.response||'(No response)'}catch(err){pending.textContent='Error: '+err.message;pending.className='msg assistant error'}finally{$('send').disabled=false}});
+</script></body></html>"""
+
+
+def _dashboard_login(api_key: str) -> str | None:
+    """Verify the notebook API key and issue a short-lived, in-memory dashboard token."""
+    expected = _read_key()
+    if not isinstance(api_key, str) or not secrets.compare_digest(api_key, expected):
+        return None
+    token = secrets.token_urlsafe(32)
+    _DASHBOARD_SESSIONS[token] = time.time() + _DASHBOARD_SESSION_TTL
+    return token
+
+
+def _dashboard_session_valid(token: str) -> bool:
+    if not isinstance(token, str) or not token:
+        return False
+    expiry = _DASHBOARD_SESSIONS.get(token)
+    if expiry is None:
+        return False
+    if expiry <= time.time():
+        _DASHBOARD_SESSIONS.pop(token, None)
+        return False
+    return True
+
+
+def _dashboard_status(api_port: int = 8000) -> dict[str, Any]:
+    """Return real local hardware and vLLM metrics for an authenticated dashboard session."""
+    import requests
+    health = requests.get(f"http://127.0.0.1:{api_port}/health", timeout=8)
+    auth = {"Authorization": "Bearer " + _read_key()}
+    models_response = requests.get(f"http://127.0.0.1:{api_port}/v1/models", headers=auth, timeout=12)
+    models = [row.get("id") for row in models_response.json().get("data", [])
+              if isinstance(row, dict)] if models_response.ok else []
+    try:
+        metrics_result = read_vllm_metrics(api_port)
+        metrics = metrics_result.get("metrics", {})
+    except Exception:
+        metrics = {}
+    hardware = hardware_summary()
+    return {"server": bool(health.ok and models), "models": models,
+            "gpus": hardware.get("gpus", []), "metrics": metrics,
+            "gpu_count": hardware.get("gpu_count", 0), "updated_at": time.time()}
+
+
+def _dashboard_chat(message: str, api_port: int = 8000, model: str | None = None) -> str:
+    """Run a non-streaming chat completion without returning the API key to the browser."""
+    import requests
+    if not isinstance(message, str) or not message.strip():
+        raise ValueError("Message cannot be empty.")
+    if len(message) > 20000:
+        raise ValueError("Message is too long (maximum 20,000 characters).")
+    headers = {"Authorization": "Bearer " + _read_key(), "Content-Type": "application/json"}
+    if not model:
+        models = requests.get(f"http://127.0.0.1:{api_port}/v1/models", headers=headers, timeout=15)
+        models.raise_for_status()
+        available = [row.get("id") for row in models.json().get("data", []) if isinstance(row, dict)]
+        if not available:
+            raise RuntimeError("vLLM has not advertised a loaded model.")
+        model = available[0]
+    response = requests.post(
+        f"http://127.0.0.1:{api_port}/v1/chat/completions", headers=headers,
+        json={"model": model, "messages": [{"role": "user", "content": message}],
+              "max_tokens": 2048, "stream": False}, timeout=300,
+    )
+    if not response.ok:
+        raise RuntimeError("vLLM chat failed: HTTP " + str(response.status_code) + " " + redact(response.text[:600]))
+    choices = response.json().get("choices", [])
+    answer = choices[0].get("message", {}).get("content", "") if choices else ""
+    if not isinstance(answer, str) or not answer:
+        raise RuntimeError("vLLM returned an empty chat response.")
+    return answer
 
 _PUBLIC_PROXY_SERVER = None
 _PUBLIC_PROXY_PORT = None
@@ -824,13 +949,64 @@ def start_public_proxy(api_port: int = 8000, proxy_port: int | None = None) -> i
         def _forward(self) -> None:
             from urllib.parse import urlsplit
             path = urlsplit(self.path).path
-            if not _public_path_allowed(path):
-                self.send_error(404, "Endpoint not exposed by public API gateway")
-                return
             body = None
             if self.command in {"POST", "PUT", "PATCH"}:
                 length = int(self.headers.get("Content-Length", "0") or 0)
                 body = self.rfile.read(length) if length else None
+
+            def send_json(status: int, payload: dict[str, Any]) -> None:
+                encoded = json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            if path in {"/", "/dashboard"} and self.command in {"GET", "HEAD"}:
+                page = _DASHBOARD_HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(page)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(page)
+                return
+            if path == "/dashboard/login" and self.command == "POST":
+                try:
+                    payload = json.loads(body or b"{}")
+                    token = _dashboard_login(payload.get("api_key"))
+                except Exception:
+                    token = None
+                if not token:
+                    send_json(401, {"error": "Invalid API key."})
+                else:
+                    send_json(200, {"token": token, "expires_in": _DASHBOARD_SESSION_TTL})
+                return
+            if path in {"/dashboard/status", "/dashboard/chat"}:
+                auth_header = self.headers.get("Authorization", "")
+                session_token = auth_header[7:] if auth_header.startswith("Bearer ") else ""
+                if not _dashboard_session_valid(session_token):
+                    send_json(401, {"error": "Dashboard session expired or unauthorized. Sign in again."})
+                    return
+                try:
+                    if path == "/dashboard/status" and self.command == "GET":
+                        send_json(200, _dashboard_status(api_port))
+                    elif path == "/dashboard/chat" and self.command == "POST":
+                        payload = json.loads(body or b"{}")
+                        answer = _dashboard_chat(payload.get("message", ""), api_port)
+                        send_json(200, {"response": answer})
+                    else:
+                        send_json(405, {"error": "Method not allowed."})
+                except Exception as exc:
+                    send_json(502, {"error": redact(str(exc))[:800]})
+                return
+            if not _public_path_allowed(path):
+                self.send_error(404, "Endpoint not exposed by public API gateway")
+                return
             headers = {
                 key: value for key, value in self.headers.items()
                 if key.lower() not in {"host", "connection", "content-length", "transfer-encoding", "upgrade"}
