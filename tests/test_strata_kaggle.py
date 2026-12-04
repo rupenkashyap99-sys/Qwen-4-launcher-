@@ -142,6 +142,17 @@ class VllmKaggleTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
                     sk.restore_model_cache("owner", "cache", root / "model", model_id="org/model")
 
+    def test_copy_verified_replaces_same_size_stale_target(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source, target = root / "source", root / "target"
+            source.write_bytes(b"correct")
+            target.write_bytes(b"stale!!")
+            copied, changed = sk._copy_verified(source, target)
+            self.assertEqual(target.read_bytes(), b"correct")
+            self.assertEqual(copied, 7)
+            self.assertTrue(changed)
+
     def test_copy_verified_reports_progress(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
