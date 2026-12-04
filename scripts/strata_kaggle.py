@@ -859,10 +859,10 @@ input,textarea{width:100%}button{cursor:pointer;background:#236b52;border-color:
 <div class="metric"><small>SERVER</small><strong id="server">—</strong><small>Ollama health</small></div>
 <div class="metric"><small>MODEL</small><strong id="model" style="font-size:15px;overflow-wrap:anywhere">—</strong><small>Loaded model ID</small></div>
 <div class="metric"><small>GPU COUNT</small><strong id="gpucount">—</strong><small>Visible NVIDIA GPUs</small></div>
-<div class="metric"><small>OUTPUT TOKENS</small><strong id="tokens">—</strong><small>Generated tokens total</small></div>
+<div class="metric"><small>OUTPUT TOKENS</small><strong id="tokens">—</strong><small>Latest chat response</small></div>
  <div class="metric"><small>LATEST OUTPUT SPEED</small><strong id="tps">Sampling…</strong><small>Measured from latest Ollama chat response</small></div>
-<div class="metric"><small>RUNNING REQUESTS</small><strong id="running">—</strong><small>Current requests</small></div>
-<div class="metric"><small>WAITING REQUESTS</small><strong id="waiting">—</strong><small>Queue depth</small></div>
+<div class="metric"><small>LOADED MODELS</small><strong id="running">—</strong><small>Ollama model processes</small></div>
+<div class="metric"><small>WAITING REQUESTS</small><strong id="waiting">—</strong><small>Queue metrics not exposed</small></div>
 </div>
 <section class="panel"><div class="top"><h2>GPU monitoring</h2><span class="muted" id="updated">Waiting for metrics…</span></div><div id="gpus"></div></section>
 <section class="panel"><div class="top"><h2>Model chat</h2><span class="pill">Authenticated</span></div>
