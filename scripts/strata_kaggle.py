@@ -618,6 +618,14 @@ def launch_vllm(model_id: str, model_path: Path, max_model_len: int,
                 gpu_memory_utilization: float, max_num_seqs: int,
                 quantization: str, api_port: int, api_key: str) -> str:
     global _VLLM_PROCESS
+    if not model_id or not str(model_id).strip():
+        raise ValueError("MODEL_ID must be a non-empty Hugging Face repository ID or local model label.")
+    if int(max_model_len) < 1:
+        raise ValueError("MAX_MODEL_LEN must be >= 1.")
+    if int(max_num_seqs) < 1:
+        raise ValueError("MAX_NUM_SEQS must be >= 1.")
+    if not api_key or not str(api_key).strip():
+        raise ValueError("A non-empty API key is required before starting vLLM.")
     info = verify_model_config(model_path, model_id, max_model_len, quantization)
     tp, gpu_ids = validate_tensor_parallel(tensor_parallel_size, auto_tensor_parallel, gpu_memory_utilization, info["weight_size_gb"])
     if not 1 <= int(api_port) <= 65535:
@@ -648,6 +656,7 @@ def install_cloudflared_if_missing() -> None:
             shutil.copy2(discovered_path, CLOUDFLARED_BIN)
             CLOUDFLARED_BIN.chmod(0o755)
             log("Copied the discovered cloudflared binary to the configured launcher path.")
+        run_command([str(CLOUDFLARED_BIN), "--version"], timeout=60)
         return
     machine = platform.machine().lower()
     asset = {"x86_64": "cloudflared-linux-amd64", "amd64": "cloudflared-linux-amd64",
@@ -724,8 +733,18 @@ def _extract_tunnel_url(text: str) -> str | None:
 
 
 def _public_path_allowed(path: str) -> bool:
-    """Only expose vLLM's authenticated OpenAI API routes and a non-sensitive health check."""
-    clean_path = path.split("?", 1)[0]
+    """Allow only canonical vLLM OpenAI API paths and the non-sensitive health check."""
+    from urllib.parse import unquote, urlsplit
+    raw_path = urlsplit(path).path
+    # Reject encoded separators and backslashes instead of allowing path-normalization
+    # differences between this gateway, the HTTP client and the upstream ASGI server.
+    lowered = raw_path.lower()
+    if "%2f" in lowered or "%5c" in lowered or "\\\\" in raw_path:
+        return False
+    decoded = unquote(raw_path)
+    if "\\\\" in decoded or any(part in {".", ".."} for part in decoded.split("/")):
+        return False
+    clean_path = "/" + "/".join(part for part in decoded.split("/") if part)
     return clean_path == "/health" or clean_path == "/v1" or clean_path.startswith("/v1/")
 
 
