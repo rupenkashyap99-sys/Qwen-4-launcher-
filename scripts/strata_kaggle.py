@@ -586,6 +586,7 @@ def ensure_api_key(value: str | None = None) -> str:
 
 
 def stop_vllm_server() -> None:
+    global _PUBLIC_PROXY_SERVER, _CLOUDFLARED_PROCESS
     process = globals().get("_VLLM_PROCESS")
     if process is not None and process.poll() is None:
         process.terminate()
@@ -595,6 +596,21 @@ def stop_vllm_server() -> None:
             process.kill()
             process.wait(timeout=10)
         log("vLLM server stopped.")
+    tunnel = globals().get("_CLOUDFLARED_PROCESS")
+    if tunnel is not None and tunnel.poll() is None:
+        tunnel.terminate()
+        try:
+            tunnel.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            tunnel.kill()
+            tunnel.wait(timeout=5)
+        log("Cloudflare Quick Tunnel stopped.")
+    if _PUBLIC_PROXY_SERVER is not None:
+        _PUBLIC_PROXY_SERVER.shutdown()
+        _PUBLIC_PROXY_SERVER.server_close()
+        _PUBLIC_PROXY_SERVER = None
+        globals()["_PUBLIC_PROXY_PORT"] = None
+        log("Public API gateway stopped.")
 
 
 def launch_vllm(model_id: str, model_path: Path, max_model_len: int,
@@ -800,6 +816,7 @@ def start_public_proxy(api_port: int = 8000, proxy_port: int | None = None) -> i
 
 def start_quick_tunnel(existing_url: str | None = None, log_path: Path | None = None,
                       api_port: int = 8000, proxy_port: int | None = None) -> str:
+    global _CLOUDFLARED_PROCESS
     import requests
     if not requests.get(f"http://127.0.0.1:{api_port}/health", timeout=8).ok:
         raise RuntimeError("Local vLLM health check failed; refusing to expose the server.")
@@ -825,6 +842,7 @@ def start_quick_tunnel(existing_url: str | None = None, log_path: Path | None = 
                                     "--url", gateway_url],
                                    stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                    start_new_session=True, text=True)
+    _CLOUDFLARED_PROCESS = process
     for _ in range(60):
         time.sleep(2)
         if process.poll() is not None:
@@ -837,7 +855,15 @@ def start_quick_tunnel(existing_url: str | None = None, log_path: Path | None = 
                     return url
             except Exception:
                 pass
-    raise RuntimeError("No reachable trycloudflare.com URL appeared; inspect " + str(log_path))
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+    _CLOUDFLARED_PROCESS = None
+    raise RuntimeError("No reachable trycloudflare.com URL appeared; cloudflared was stopped. Inspect " + str(log_path))
 
 def verify_public_endpoint(public_url: str, expected_model: str | None = None) -> dict[str, Any]:
     import requests
