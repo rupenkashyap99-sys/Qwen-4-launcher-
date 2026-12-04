@@ -277,7 +277,16 @@ def hardware_summary() -> dict[str, Any]:
                       "cuda_version": torch.version.cuda, "gpu_count": torch.cuda.device_count()}
     except Exception as exc:
         torch_info = {"available": False, "error": str(exc)}
-    return {"platform": platform.platform(), "machine": platform.machine(), "gpu_count": len(inventory),
+    driver_version = None
+    try:
+        driver = subprocess.run(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=10, check=False)
+        driver_version = (driver.stdout or "").splitlines()[0].strip() if driver.returncode == 0 and driver.stdout.strip() else None
+    except Exception:
+        pass
+    return {"platform": platform.platform(), "machine": platform.machine(), "nvidia_driver": driver_version,
+            "gpu_count": len(inventory),
             "gpu_names": [g["name"] for g in inventory], "gpus": inventory, "torch": torch_info}
 
 def default_gpu_list() -> str:
@@ -573,7 +582,7 @@ def launch_vllm(model_id: str, model_path: Path, max_model_len: int,
     global _VLLM_PROCESS
     tp, gpu_ids = validate_tensor_parallel(tensor_parallel_size, auto_tensor_parallel, gpu_memory_utilization)
     verify_model_config(model_path, model_id, max_model_len, quantization)
-    command = ["vllm", "serve", str(model_path), "--host", "0.0.0.0", "--port", str(api_port),
+    command = ["vllm", "serve", str(model_path), "--served-model-name", model_id, "--host", "0.0.0.0", "--port", str(api_port),
                "--api-key", api_key, "--tensor-parallel-size", str(tp), "--max-model-len", str(max_model_len),
                "--gpu-memory-utilization", str(gpu_memory_utilization), "--max-num-seqs", str(max_num_seqs),
                "--quantization", quantization, "--reasoning-parser", "qwen3", "--enable-auto-tool-choice",
@@ -779,8 +788,10 @@ def read_vllm_metrics(api_port: int = 8000) -> dict[str, Any]:
     if not response.ok:
         raise RuntimeError("vLLM /metrics returned HTTP " + str(response.status_code))
     wanted = ("prompt_tokens_total", "generation_tokens_total", "request_success_total",
-              "time_to_first_token_seconds_sum", "time_per_output_token_seconds_sum",
-              "kv_cache_usage_perc", "num_requests_running", "num_requests_waiting")
+              "time_to_first_token_seconds_sum", "time_to_first_token_seconds_count",
+              "request_latency_seconds_sum", "request_latency_seconds_count",
+              "time_per_output_token_seconds_sum", "kv_cache_usage_perc",
+              "num_requests_running", "num_requests_waiting")
     metrics: dict[str, Any] = {}
     for line in response.text.splitlines():
         if not line or line.startswith("#"):
