@@ -49,11 +49,10 @@ def run_command(command: list[str], *, check: bool = True, timeout: int | None =
     output = redact((result.stdout or "") if capture else "")
     if output.strip():
         print(output, end="" if output.endswith("\n") else "\n", flush=True)
+    result.stdout = output if capture else None
     if check and result.returncode:
         raise RuntimeError(f"Command failed ({result.returncode}): {safe_command}\n{output[-5000:]}")
-    return result
-
-def kaggle_env(username: str, secret_name: str = "KAGGLE_API_TOKEN") -> dict[str, str]:
+    return resultdef kaggle_env(username: str, secret_name: str = "KAGGLE_API_TOKEN") -> dict[str, str]:
     if not username or username.lower().startswith("your-"):
         raise ValueError("Set KAGGLE_USERNAME in the notebook configuration cell.")
     try:
