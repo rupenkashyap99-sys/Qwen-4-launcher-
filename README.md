@@ -1,6 +1,6 @@
 # Qwen3.6-35B-A3B Coding on Kaggle with Ollama
 
-[![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/rupenkashyap99-sys/Vllm-qwen-launcher/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb)
+[![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/rupenkashyap99-sys/Vllm-qwen-launcher/blob/ollama-qwen35b-64k-migration/notebooks/Strata_Kaggle_Launcher.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Kaggle%20GPU-20BEFF)
 ![Engine](https://img.shields.io/badge/engine-Ollama-111111)
@@ -51,7 +51,7 @@ Ollama automatically places layers across available GPUs; the old vLLM tensor-pa
 - Set `KAGGLE_USERNAME` in the configuration cell.
 - Keep `I_CONFIRM_MODEL_LICENSE_AND_PRIVATE_STORAGE = False` unless private caching is permitted by the model terms.
 - Run the existing 21 cells in order. The optional monitoring cell can be skipped.
-- The notebook imports its helper from the `main` branch.
+- The notebook currently pins its helper clone to `ollama-qwen35b-64k-migration`. After merging this branch into `main`, update `REPO_BRANCH` in the notebook to `main`.
 
 ## Dashboard and token/s
 
