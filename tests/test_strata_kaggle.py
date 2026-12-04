@@ -166,6 +166,8 @@ class VllmKaggleTests(unittest.TestCase):
                 sk.launch_vllm("org/model", root, 65536, 2, False, 0.9, 2, "fp8", 8000, "secret")
                 command = popen.call_args.args[0]
                 self.assertEqual(command[:2], ["vllm", "serve"])
+                self.assertIn("--served-model-name", command)
+                self.assertEqual(command[command.index("--served-model-name") + 1], "org/model")
                 self.assertIn("--tensor-parallel-size", command)
                 self.assertEqual(command[command.index("--tensor-parallel-size") + 1], "2")
                 self.assertEqual(command[command.index("--api-key") + 1], "secret")
