@@ -22,21 +22,21 @@ from typing import Any, Callable
 
 WORKING = Path("/kaggle/working")
 INPUT_ROOT = Path("/kaggle/input/datasets")
-VLLM_LOG = WORKING / "vllm-server.log"
-API_KEY_FILE = Path("/tmp/vllm_api_key")
-MODEL_CACHE_FORMAT = "vllm.hf-model-cache.v1"
-RUNTIME_CACHE_FORMAT = "vllm.environment-cache.v1"
+VLLM_LOG = WORKING / "ollama-server.log"
+API_KEY_FILE = Path("/tmp/ollama_api_key")
+MODEL_CACHE_FORMAT = "ollama.model-store.v1"
+RUNTIME_CACHE_FORMAT = "ollama.environment-cache.v1"
 CLOUDFLARED_BIN = Path("/root/.local/bin/cloudflared")
 LAST_SELECTED_GPU_IDS: list[int] = []
 
 
 def log(message: str) -> None:
-    print("[vLLM Kaggle] " + redact(str(message)), flush=True)
+    print("[Ollama Kaggle] " + redact(str(message)), flush=True)
 
 def redact(text: str) -> str:
     text = re.sub(r"(?i)(authorization\s*:\s*bearer\s+)\S+", r"\1<redacted>", text)
     text = re.sub(r"(?i)(KAGGLE_API_TOKEN\s*=\s*)\S+", r"\1<redacted>", text)
-    text = re.sub(r"(?i)(VLLM_API_KEY\s*=\s*)\S+", r"\1<redacted>", text)
+    text = re.sub(r"(?i)(VLLM_API_KEY|OLLAMA_API_KEY)(\s*=\s*)\S+", r"\1\2<redacted>", text)
     text = re.sub(r"(?i)(--api-key\s+)\S+", r"\1<redacted>", text)
     return text
 
@@ -849,18 +849,18 @@ input,textarea{width:100%}button{cursor:pointer;background:#236b52;border-color:
 .hidden{display:none!important}.error{color:#ff9d9d}.ok{color:var(--green)}.chatrow{display:flex;gap:9px}.chatrow textarea{min-height:48px;max-height:120px;resize:vertical}
 @media(max-width:600px){main{padding:18px 12px}.chatrow{flex-direction:column}.chatrow button{min-height:46px}}
 </style></head><body><main>
-<header class="top"><div><h1>Qwen vLLM Control Center</h1><div class="sub">Kaggle GPU · Live inference · Private dashboard</div></div><span class="pill" id="connection">LOCKED</span></header>
+<header class="top"><div><h1>Qwen Ollama Control Center</h1><div class="sub">Kaggle GPU · Live inference · Private dashboard</div></div><span class="pill" id="connection">LOCKED</span></header>
 <section class="panel login" id="login">
 <h2>Dashboard sign in</h2><p class="muted">Enter the vLLM API key printed by the final Kaggle notebook cell. The key is verified server-side and is not saved in this browser.</p>
-<form id="loginform"><input id="apikey" type="password" autocomplete="off" placeholder="Paste Kaggle vLLM API key" required><p id="loginerror" class="error"></p><button id="loginbtn" type="submit">Unlock dashboard</button></form>
+<form id="loginform"><input id="apikey" type="password" autocomplete="off" placeholder="Paste Kaggle Ollama API key" required><p id="loginerror" class="error"></p><button id="loginbtn" type="submit">Unlock dashboard</button></form>
 </section>
 <section id="app" class="hidden">
 <div class="grid">
-<div class="metric"><small>SERVER</small><strong id="server">—</strong><small>vLLM health</small></div>
+<div class="metric"><small>SERVER</small><strong id="server">—</strong><small>Ollama health</small></div>
 <div class="metric"><small>MODEL</small><strong id="model" style="font-size:15px;overflow-wrap:anywhere">—</strong><small>Loaded model ID</small></div>
 <div class="metric"><small>GPU COUNT</small><strong id="gpucount">—</strong><small>Visible NVIDIA GPUs</small></div>
 <div class="metric"><small>OUTPUT TOKENS</small><strong id="tokens">—</strong><small>Generated tokens total</small></div>
- <div class="metric"><small>LIVE OUTPUT SPEED</small><strong id="tps">Sampling…</strong><small>Measured aggregate tok/s · 5s refresh</small></div>
+ <div class="metric"><small>LATEST OUTPUT SPEED</small><strong id="tps">Sampling…</strong><small>Measured from latest Ollama chat response</small></div>
 <div class="metric"><small>RUNNING REQUESTS</small><strong id="running">—</strong><small>Current requests</small></div>
 <div class="metric"><small>WAITING REQUESTS</small><strong id="waiting">—</strong><small>Queue depth</small></div>
 </div>
@@ -877,7 +877,7 @@ const $=id=>document.getElementById(id);
 function message(role,text){const el=document.createElement('div');el.className='msg '+role;el.textContent=text;$('chatlog').appendChild(el);$('chatlog').scrollTop=$('chatlog').scrollHeight;return el}
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','Authorization':'Bearer '+sessionToken},body:body?JSON.stringify(body):undefined,cache:'no-store'});const d=await r.json().catch(()=>({error:'Invalid server response'}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
 $('loginform').addEventListener('submit',async e=>{e.preventDefault();$('loginbtn').disabled=true;$('loginerror').textContent='Checking key…';try{const r=await fetch('/dashboard/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({api_key:$('apikey').value})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Invalid API key');sessionToken=d.token;$('apikey').value='';$('login').classList.add('hidden');$('app').classList.remove('hidden');$('connection').textContent='CONNECTED';$('connection').className='pill';await refresh();setInterval(refresh,5000)}catch(err){$('loginerror').textContent=err.message}finally{$('loginbtn').disabled=false}});
-async function refresh(){try{const d=await api('/dashboard/status');$('server').textContent=d.server?'ONLINE':'OFFLINE';$('server').className=d.server?'ok':'error';$('model').textContent=(d.models||[]).join(', ')||'Not detected';$('gpucount').textContent=(d.gpus||[]).length;$('tokens').textContent=d.metrics?.generation_tokens_total??'—';const tps=d.metrics?.dashboard_generation_tokens_per_second;$('tps').textContent=Number.isFinite(tps)?tps.toFixed(1)+' tok/s':'Sampling…';$('running').textContent=d.metrics?.num_requests_running??'—';$('waiting').textContent=d.metrics?.num_requests_waiting??'—';$('updated').textContent='Updated '+new Date().toLocaleTimeString();$('gpus').replaceChildren();(d.gpus||[]).forEach(g=>{const box=document.createElement('div');box.className='gpu';const total=g.memory_total_mib||0,used=g.memory_used_mib||0,pct=total?Math.min(100,used/total*100):0;box.innerHTML='';const name=document.createElement('strong');name.textContent='GPU '+g.index+' · '+g.name;const info=document.createElement('div');info.className='muted';info.textContent=used+' / '+total+' MiB VRAM · '+g.utilization_percent+'% utilization · '+(g.temperature_c??'—')+'°C';const bar=document.createElement('div');bar.className='bar';const fill=document.createElement('i');fill.style.width=pct+'%';bar.appendChild(fill);box.append(name,info,bar);$('gpus').appendChild(box)})}catch(err){$('updated').textContent='Monitoring error: '+err.message}}
+async function refresh(){try{const d=await api('/dashboard/status');$('server').textContent=d.server?'ONLINE':'OFFLINE';$('server').className=d.server?'ok':'error';$('model').textContent=(d.models||[]).join(', ')||'Not detected';$('gpucount').textContent=(d.gpus||[]).length;$('tokens').textContent=d.metrics?.output_tokens??'—';const tps=d.metrics?.output_tokens_per_second;$('tps').textContent=Number.isFinite(tps)?tps.toFixed(1)+' tok/s':'Sampling…';$('running').textContent=d.running_models?.length??'—';$('waiting').textContent='—';$('updated').textContent='Updated '+new Date().toLocaleTimeString();$('gpus').replaceChildren();(d.gpus||[]).forEach(g=>{const box=document.createElement('div');box.className='gpu';const total=g.memory_total_mib||0,used=g.memory_used_mib||0,pct=total?Math.min(100,used/total*100):0;box.innerHTML='';const name=document.createElement('strong');name.textContent='GPU '+g.index+' · '+g.name;const info=document.createElement('div');info.className='muted';info.textContent=used+' / '+total+' MiB VRAM · '+g.utilization_percent+'% utilization · '+(g.temperature_c??'—')+'°C';const bar=document.createElement('div');bar.className='bar';const fill=document.createElement('i');fill.style.width=pct+'%';bar.appendChild(fill);box.append(name,info,bar);$('gpus').appendChild(box)})}catch(err){$('updated').textContent='Monitoring error: '+err.message}}
 $('chatform').addEventListener('submit',async e=>{e.preventDefault();const prompt=$('prompt').value.trim();if(!prompt)return;$('prompt').value='';message('user',prompt);const pending=message('assistant','Generating…');$('send').disabled=true;try{const d=await api('/dashboard/chat',{message:prompt,history:chatHistory});pending.textContent=d.response||'(No response)';chatHistory.push({role:'user',content:prompt},{role:'assistant',content:d.response||''});if(chatHistory.length>40)chatHistory=chatHistory.slice(-40)}catch(err){pending.textContent='Error: '+err.message;pending.className='msg assistant error'}finally{$('send').disabled=false}});
 </script></body></html>"""
 
@@ -1914,3 +1914,50 @@ def verify_ollama_model_context(model: str = OLLAMA_MODEL_ALIAS,
         raise RuntimeError("Model's declared native context is below the requested context.")
     return {"model":model,"requested_context":context,"num_ctx_verified":True,
             "native_context":max(native) if native else "not exposed by model metadata"}
+
+
+# Ollama key compatibility: the same private random key is used by the gateway and OpenCode.
+API_KEY_FILE = Path("/tmp/ollama_api_key")
+def ensure_api_key(value: str | None = None) -> str:
+    key=(value or os.environ.get("OLLAMA_API_KEY") or os.environ.get("VLLM_API_KEY") or "").strip() or secrets.token_urlsafe(32)
+    API_KEY_FILE.write_text(key+"\n",encoding="utf-8");API_KEY_FILE.chmod(0o600)
+    os.environ["OLLAMA_API_KEY"]=key
+    return key
+
+def _read_key() -> str:
+    key=os.environ.get("OLLAMA_API_KEY","").strip()
+    if not key and API_KEY_FILE.is_file():key=API_KEY_FILE.read_text(encoding="utf-8").strip()
+    if not key:raise RuntimeError("Ollama gateway API key is unavailable; run ensure_api_key().")
+    return key
+
+
+def upload_runtime_cache(username: str, slug: str, env: dict[str,str], force: bool = False) -> bool:
+    """Store portable runtime metadata; Ollama CLI is installed per Kaggle session."""
+    try:
+        import torch
+        torch_version,cuda_version=torch.__version__,torch.version.cuda
+    except Exception:torch_version,cuda_version=None,None
+    try:ollama_version=subprocess.run(["ollama","--version"],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=20,check=False).stdout.strip()
+    except Exception:ollama_version=None
+    cloudflared_cmd=shutil.which("cloudflared")
+    cloudflared_version=None
+    if cloudflared_cmd:
+        v=subprocess.run([cloudflared_cmd,"--version"],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=30,check=False)
+        cloudflared_version=(v.stdout or "").strip()
+    meta={"format":RUNTIME_CACHE_FORMAT,"python":platform.python_version(),"machine":platform.machine(),
+          "torch":torch_version,"cuda":cuda_version,"ollama":ollama_version,
+          "gpu_names":_gpu_names(),"cloudflared_version":cloudflared_version}
+    stage=WORKING/"ollama-runtime-dataset-stage";_clean_stage(stage)
+    (stage/"runtime-manifest.json").write_text(json.dumps(meta,indent=2)+"\n",encoding="utf-8")
+    if cloudflared_cmd:
+        shutil.copy2(Path(cloudflared_cmd).resolve(),stage/"cloudflared");(stage/"cloudflared").chmod(0o755)
+    _write_dataset_metadata(stage,username,slug,"Private Ollama Environment Cache",
+        "Portable runtime metadata and optional cloudflared binary; Ollama is installed for each Kaggle session.")
+    attached=find_attached_dataset(username,slug,"runtime-manifest.json")
+    if attached and not force:
+        try:
+            if json.loads((attached/"runtime-manifest.json").read_text(encoding="utf-8"))==meta:
+                log("Ollama environment cache matches; skipping duplicate upload.");return False
+        except Exception:pass
+    _upload_create_or_version(stage,username,slug,env,"Update Ollama environment cache")
+    return True
