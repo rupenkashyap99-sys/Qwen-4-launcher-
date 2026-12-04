@@ -419,6 +419,39 @@ class OllamaKaggleTests(unittest.TestCase):
         self.assertEqual(payload["options"]["num_ctx"], 65536)
         self.assertEqual(payload["options"]["num_predict"], 1)
 
+
+    def test_gpu_allocation_passes_only_when_ollama_runner_uses_both_gpus(self):
+        api = MagicMock()
+        api.json.return_value = {"models": [{"name": sk.OLLAMA_MODEL_ALIAS}]}
+        completed = [
+            subprocess.CompletedProcess([], 0, "123, GPU-0, 4096\\n123, GPU-1, 3072\\n", ""),
+            subprocess.CompletedProcess([], 0, "0, GPU-0\\n1, GPU-1\\n", ""),
+            subprocess.CompletedProcess([], 0, "PID COMMAND\\n123 ollama runner\\n", ""),
+        ]
+        with patch("requests.get", return_value=api), patch("subprocess.run", side_effect=completed):
+            result = sk.verify_ollama_gpu_allocation()
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual(result["per_gpu_used_memory_mib"], {"0": 4096, "1": 3072})
+
+    def test_dashboard_chat_marks_failed_requests(self):
+        with patch("requests.post", side_effect=requests.ConnectionError("offline")):
+            with self.assertRaises(requests.ConnectionError):
+                sk.ollama_dashboard_chat("test")
+        self.assertEqual(sk._OLLAMA_LAST_GENERATION["request_status"], "failed")
+
+    def test_model_cache_restore_rejects_hash_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dataset = Path(tmp) / "dataset"
+            dataset.mkdir()
+            (dataset / "blob").write_bytes(b"actual")
+            manifest = {"format": sk.MODEL_CACHE_FORMAT, "model": sk.OLLAMA_SOURCE_MODEL,
+                        "files": [{"dataset_name": "blob", "relative_path": "blobs/sha256-x",
+                                   "size": 6, "sha256": "0" * 64}]}
+            (dataset / "ollama-cache-manifest.json").write_text(json.dumps(manifest))
+            with patch.object(sk, "find_attached_dataset", return_value=dataset):
+                with self.assertRaisesRegex(RuntimeError, "integrity validation"):
+                    sk.restore_ollama_model_cache("owner", "slug", Path(tmp) / "model-store")
+
     def test_no_vllm_or_huggingface_dependencies_remain(self):
         requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8").lower()
         project = (ROOT / "pyproject.toml").read_text(encoding="utf-8").lower()
