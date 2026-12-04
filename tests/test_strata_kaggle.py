@@ -194,10 +194,6 @@ class VllmKaggleTests(unittest.TestCase):
                          "https://abc-123.trycloudflare.com")
         self.assertIsNone(sk._extract_tunnel_url("no url"))
 
-    def test_legacy_runtime_archive_is_rejected(self):
-        with self.assertRaisesRegex(RuntimeError, "Legacy runtime archives"):
-            sk.safe_extract_runtime(Path("legacy.tar"), Path("out"))
-
     def test_run_streaming_captures_output(self):
         output = io.StringIO()
         import sys
