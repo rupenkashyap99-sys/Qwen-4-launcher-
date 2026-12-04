@@ -102,7 +102,7 @@ Keep both datasets private. The uploader does not request public visibility. Kag
 
 After the public authenticated chat test succeeds:
 
-1. Merge the complete generated OpenCode config into your existing `providers` map (preserve unrelated providers and existing settings). The generated config uses OpenCode's current custom-provider schema and a stable model alias.
+1. Merge the generated root `model` selection and `providers.vllm-kaggle` entry into your existing OpenCode config (preserve unrelated providers and settings). The generated config uses OpenCode's current custom-provider schema and a stable model alias.
 2. Set `VLLM_API_KEY` on the computer running OpenCode to the key retrieved in the final notebook cell.
 3. Use the printed `https://…trycloudflare.com/v1` base URL.
 4. Keep the Kaggle runtime and tunnel alive while using the endpoint.
