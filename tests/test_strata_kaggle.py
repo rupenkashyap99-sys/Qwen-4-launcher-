@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NOTEBOOK = ROOT / "notebooks" / "Strata_Kaggle_Launcher.ipynb"
 SCRIPT = ROOT / "scripts" / "strata_kaggle.py"
 ORIGINAL_CELL_IDS = [
-    "welcome", "config", "auth", "load", "restore", "cache", "plan",
+    "welcome", "config", "auth", "install-zstd", "load", "restore", "cache", "plan",
     "launchplan", "launch", "start", "verify", "testapi", "upload",
     "savecache", "opencode", "printconfig", "monitor-title",
     "monitor-six-hours", "monitor-note", None, None,
@@ -34,14 +34,14 @@ class OllamaKaggleTests(unittest.TestCase):
         sk._OLLAMA_LAST_GENERATION.clear()
         sk._OLLAMA_TOTAL_OUTPUT_TOKENS = 0
 
-    def test_notebook_has_exactly_21_original_cells(self):
-        self.assertEqual(len(self.notebook["cells"]), 21)
+    def test_notebook_has_22_cells_with_zstd_setup_added(self):
+        self.assertEqual(len(self.notebook["cells"]), 22)
         self.assertEqual([c.get("id") for c in self.notebook["cells"]], ORIGINAL_CELL_IDS)
 
     def test_notebook_cell_types_and_order_are_preserved(self):
         self.assertEqual(
             [c["cell_type"] for c in self.notebook["cells"]],
-            ["markdown", "code", "markdown", "code", "markdown", "code",
+            ["markdown", "code", "markdown", "code", "code", "markdown", "code",
              "markdown", "code", "markdown", "code", "markdown", "code",
              "markdown", "code", "markdown", "code", "markdown", "code",
              "markdown", "markdown", "code"],
@@ -53,10 +53,17 @@ class OllamaKaggleTests(unittest.TestCase):
         self.assertIn('importlib.import_module("scripts.strata_kaggle")', source)
         self.assertNotIn("importlib.reload(sk)", source)
 
-    def test_notebook_load_cell_installs_and_verifies_zstd(self):
-        source = "".join(next(c for c in self.notebook["cells"] if c.get("id") == "load")["source"])
-        self.assertIn("ZSTD_PATH = sk.ensure_zstd_dependency()", source)
-        self.assertIn('print("Verified zstd dependency:", ZSTD_PATH)', source)
+    def test_zstd_install_cell_is_under_helper_heading_before_load_cell(self):
+        cells = self.notebook["cells"]
+        heading_index = next(i for i, c in enumerate(cells) if c.get("id") == "auth")
+        zstd_index = next(i for i, c in enumerate(cells) if c.get("id") == "install-zstd")
+        load_index = next(i for i, c in enumerate(cells) if c.get("id") == "load")
+        self.assertEqual(zstd_index, heading_index + 1)
+        self.assertEqual(load_index, zstd_index + 1)
+        source = "".join(cells[zstd_index]["source"])
+        self.assertIn("!apt-get update -qq", source)
+        self.assertIn("!apt-get install -y zstd", source)
+        self.assertIn("!zstd --version", source)
 
     def test_ensure_zstd_dependency_installs_and_verifies_package(self):
         with patch.object(sk.shutil, "which", side_effect=["", "/usr/bin/apt-get", "/usr/bin/zstd"]), \
@@ -74,7 +81,7 @@ class OllamaKaggleTests(unittest.TestCase):
 
     def test_notebook_code_cells_parse(self):
         for i, cell in enumerate(self.notebook["cells"], start=1):
-            if cell["cell_type"] == "code":
+            if cell["cell_type"] == "code" and cell.get("id") != "install-zstd":
                 ast.parse("".join(cell.get("source", [])), filename=f"notebook-cell-{i}")
 
     def test_notebook_uses_exact_model_and_64k_context(self):
