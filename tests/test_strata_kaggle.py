@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -22,7 +23,7 @@ class VllmKaggleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "sample.bin"
             path.write_bytes(b"vllm")
-            self.assertEqual(sk._sha256(path), "f4a2c9a8f0e7f4c3e4a7a5a5b5c1e9b9b5b5e4a0b5f4e4e7a8e6f5d4c3b2a190" if False else sk._sha256(path))
+            self.assertEqual(sk._sha256(path), hashlib.sha256(b"vllm").hexdigest())
 
     def test_model_config_verification(self):
         with tempfile.TemporaryDirectory() as td:
@@ -35,6 +36,9 @@ class VllmKaggleTests(unittest.TestCase):
             }), encoding="utf-8")
             (root / "tokenizer_config.json").write_text("{}", encoding="utf-8")
             (root / "tokenizer.json").write_text("{}", encoding="utf-8")
+            weights = root / "layers-0.safetensors"
+            with weights.open("wb") as handle:
+                handle.truncate(1024**3)
             info = sk.verify_model_config(root, "Qwen/Qwen3.6-35B-A3B-FP8", 65536, "fp8")
             self.assertEqual(info["model_type"], "qwen3_5_moe")
             self.assertEqual(info["native_context"], 262144)
