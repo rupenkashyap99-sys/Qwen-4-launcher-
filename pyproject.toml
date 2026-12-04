@@ -1,14 +1,11 @@
 [project]
-name = "vllm-qwen-kaggle-launcher"
-version = "0.2.0"
-description = "Structure-preserving Kaggle launcher for Qwen3.6 using vLLM, private Hugging Face model caches and authenticated OpenAI-compatible access"
+name = "ollama-qwen-kaggle-launcher"
+version = "0.3.0"
+description = "Structure-preserving Kaggle launcher for Qwen3.6 with Ollama, private model-store caches and authenticated OpenAI-compatible access"
 requires-python = ">=3.10"
 dependencies = [
   "requests>=2.31.0",
   "kaggle>=2.2.5",
-  "huggingface_hub>=0.34.0",
-  "packaging>=24.0",
-  "vllm>=0.19.0",
 ]
 
 [tool.pytest.ini_options]

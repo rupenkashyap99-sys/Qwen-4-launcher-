@@ -1,4 +1,4 @@
-"""Guided Kaggle helpers for running Qwen models with vLLM safely."""
+"""Structure-preserving Kaggle helpers for Qwen3.6 through the Ollama runtime."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -22,21 +22,21 @@ from typing import Any, Callable
 
 WORKING = Path("/kaggle/working")
 INPUT_ROOT = Path("/kaggle/input/datasets")
-VLLM_LOG = WORKING / "vllm-server.log"
-API_KEY_FILE = Path("/tmp/vllm_api_key")
-MODEL_CACHE_FORMAT = "vllm.hf-model-cache.v1"
-RUNTIME_CACHE_FORMAT = "vllm.environment-cache.v1"
+VLLM_LOG = WORKING / "ollama-server.log"
+API_KEY_FILE = Path("/tmp/ollama_api_key")
+MODEL_CACHE_FORMAT = "ollama.model-store.v1"
+RUNTIME_CACHE_FORMAT = "ollama.environment-cache.v1"
 CLOUDFLARED_BIN = Path("/root/.local/bin/cloudflared")
 LAST_SELECTED_GPU_IDS: list[int] = []
 
 
 def log(message: str) -> None:
-    print("[vLLM Kaggle] " + redact(str(message)), flush=True)
+    print("[Ollama Kaggle] " + redact(str(message)), flush=True)
 
 def redact(text: str) -> str:
     text = re.sub(r"(?i)(authorization\s*:\s*bearer\s+)\S+", r"\1<redacted>", text)
     text = re.sub(r"(?i)(KAGGLE_API_TOKEN\s*=\s*)\S+", r"\1<redacted>", text)
-    text = re.sub(r"(?i)(VLLM_API_KEY\s*=\s*)\S+", r"\1<redacted>", text)
+    text = re.sub(r"(?i)(VLLM_API_KEY|OLLAMA_API_KEY)(\s*=\s*)\S+", r"\1\2<redacted>", text)
     text = re.sub(r"(?i)(--api-key\s+)\S+", r"\1<redacted>", text)
     return text
 
@@ -849,18 +849,18 @@ input,textarea{width:100%}button{cursor:pointer;background:#236b52;border-color:
 .hidden{display:none!important}.error{color:#ff9d9d}.ok{color:var(--green)}.chatrow{display:flex;gap:9px}.chatrow textarea{min-height:48px;max-height:120px;resize:vertical}
 @media(max-width:600px){main{padding:18px 12px}.chatrow{flex-direction:column}.chatrow button{min-height:46px}}
 </style></head><body><main>
-<header class="top"><div><h1>Qwen vLLM Control Center</h1><div class="sub">Kaggle GPU · Live inference · Private dashboard</div></div><span class="pill" id="connection">LOCKED</span></header>
+<header class="top"><div><h1>Qwen Ollama Control Center</h1><div class="sub">Kaggle GPU · Live inference · Private dashboard</div></div><span class="pill" id="connection">LOCKED</span></header>
 <section class="panel login" id="login">
 <h2>Dashboard sign in</h2><p class="muted">Enter the vLLM API key printed by the final Kaggle notebook cell. The key is verified server-side and is not saved in this browser.</p>
-<form id="loginform"><input id="apikey" type="password" autocomplete="off" placeholder="Paste Kaggle vLLM API key" required><p id="loginerror" class="error"></p><button id="loginbtn" type="submit">Unlock dashboard</button></form>
+<form id="loginform"><input id="apikey" type="password" autocomplete="off" placeholder="Paste Kaggle Ollama API key" required><p id="loginerror" class="error"></p><button id="loginbtn" type="submit">Unlock dashboard</button></form>
 </section>
 <section id="app" class="hidden">
 <div class="grid">
-<div class="metric"><small>SERVER</small><strong id="server">—</strong><small>vLLM health</small></div>
+<div class="metric"><small>SERVER</small><strong id="server">—</strong><small>Ollama health</small></div>
 <div class="metric"><small>MODEL</small><strong id="model" style="font-size:15px;overflow-wrap:anywhere">—</strong><small>Loaded model ID</small></div>
 <div class="metric"><small>GPU COUNT</small><strong id="gpucount">—</strong><small>Visible NVIDIA GPUs</small></div>
 <div class="metric"><small>OUTPUT TOKENS</small><strong id="tokens">—</strong><small>Generated tokens total</small></div>
- <div class="metric"><small>LIVE OUTPUT SPEED</small><strong id="tps">Sampling…</strong><small>Measured aggregate tok/s · 5s refresh</small></div>
+ <div class="metric"><small>LATEST OUTPUT SPEED</small><strong id="tps">Sampling…</strong><small>Measured from latest Ollama chat response</small></div>
 <div class="metric"><small>RUNNING REQUESTS</small><strong id="running">—</strong><small>Current requests</small></div>
 <div class="metric"><small>WAITING REQUESTS</small><strong id="waiting">—</strong><small>Queue depth</small></div>
 </div>
@@ -877,7 +877,7 @@ const $=id=>document.getElementById(id);
 function message(role,text){const el=document.createElement('div');el.className='msg '+role;el.textContent=text;$('chatlog').appendChild(el);$('chatlog').scrollTop=$('chatlog').scrollHeight;return el}
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','Authorization':'Bearer '+sessionToken},body:body?JSON.stringify(body):undefined,cache:'no-store'});const d=await r.json().catch(()=>({error:'Invalid server response'}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
 $('loginform').addEventListener('submit',async e=>{e.preventDefault();$('loginbtn').disabled=true;$('loginerror').textContent='Checking key…';try{const r=await fetch('/dashboard/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({api_key:$('apikey').value})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Invalid API key');sessionToken=d.token;$('apikey').value='';$('login').classList.add('hidden');$('app').classList.remove('hidden');$('connection').textContent='CONNECTED';$('connection').className='pill';await refresh();setInterval(refresh,5000)}catch(err){$('loginerror').textContent=err.message}finally{$('loginbtn').disabled=false}});
-async function refresh(){try{const d=await api('/dashboard/status');$('server').textContent=d.server?'ONLINE':'OFFLINE';$('server').className=d.server?'ok':'error';$('model').textContent=(d.models||[]).join(', ')||'Not detected';$('gpucount').textContent=(d.gpus||[]).length;$('tokens').textContent=d.metrics?.generation_tokens_total??'—';const tps=d.metrics?.dashboard_generation_tokens_per_second;$('tps').textContent=Number.isFinite(tps)?tps.toFixed(1)+' tok/s':'Sampling…';$('running').textContent=d.metrics?.num_requests_running??'—';$('waiting').textContent=d.metrics?.num_requests_waiting??'—';$('updated').textContent='Updated '+new Date().toLocaleTimeString();$('gpus').replaceChildren();(d.gpus||[]).forEach(g=>{const box=document.createElement('div');box.className='gpu';const total=g.memory_total_mib||0,used=g.memory_used_mib||0,pct=total?Math.min(100,used/total*100):0;box.innerHTML='';const name=document.createElement('strong');name.textContent='GPU '+g.index+' · '+g.name;const info=document.createElement('div');info.className='muted';info.textContent=used+' / '+total+' MiB VRAM · '+g.utilization_percent+'% utilization · '+(g.temperature_c??'—')+'°C';const bar=document.createElement('div');bar.className='bar';const fill=document.createElement('i');fill.style.width=pct+'%';bar.appendChild(fill);box.append(name,info,bar);$('gpus').appendChild(box)})}catch(err){$('updated').textContent='Monitoring error: '+err.message}}
+async function refresh(){try{const d=await api('/dashboard/status');$('server').textContent=d.server?'ONLINE':'OFFLINE';$('server').className=d.server?'ok':'error';$('model').textContent=(d.models||[]).join(', ')||'Not detected';$('gpucount').textContent=(d.gpus||[]).length;$('tokens').textContent=d.metrics?.output_tokens??'—';const tps=d.metrics?.output_tokens_per_second;$('tps').textContent=Number.isFinite(tps)?tps.toFixed(1)+' tok/s':'Sampling…';$('running').textContent=d.running_models?.length??'—';$('waiting').textContent='—';$('updated').textContent='Updated '+new Date().toLocaleTimeString();$('gpus').replaceChildren();(d.gpus||[]).forEach(g=>{const box=document.createElement('div');box.className='gpu';const total=g.memory_total_mib||0,used=g.memory_used_mib||0,pct=total?Math.min(100,used/total*100):0;box.innerHTML='';const name=document.createElement('strong');name.textContent='GPU '+g.index+' · '+g.name;const info=document.createElement('div');info.className='muted';info.textContent=used+' / '+total+' MiB VRAM · '+g.utilization_percent+'% utilization · '+(g.temperature_c??'—')+'°C';const bar=document.createElement('div');bar.className='bar';const fill=document.createElement('i');fill.style.width=pct+'%';bar.appendChild(fill);box.append(name,info,bar);$('gpus').appendChild(box)})}catch(err){$('updated').textContent='Monitoring error: '+err.message}}
 $('chatform').addEventListener('submit',async e=>{e.preventDefault();const prompt=$('prompt').value.trim();if(!prompt)return;$('prompt').value='';message('user',prompt);const pending=message('assistant','Generating…');$('send').disabled=true;try{const d=await api('/dashboard/chat',{message:prompt,history:chatHistory});pending.textContent=d.response||'(No response)';chatHistory.push({role:'user',content:prompt},{role:'assistant',content:d.response||''});if(chatHistory.length>40)chatHistory=chatHistory.slice(-40)}catch(err){pending.textContent='Error: '+err.message;pending.className='msg assistant error'}finally{$('send').disabled=false}});
 </script></body></html>"""
 
@@ -1434,3 +1434,570 @@ def opencode_config_snippet(public_url: str, model_id: str,
         "providers": {"vllm-kaggle": provider},
     }, indent=2)
 
+
+
+
+# ---------------------------------------------------------------------------
+# Ollama engine (structure-preserving migration layer)
+# The original notebook-facing helpers above are retained for compatibility;
+# the notebook uses only these Ollama entry points after this migration.
+# ---------------------------------------------------------------------------
+OLLAMA_PORT = 11434
+OLLAMA_HOST = "127.0.0.1"
+OLLAMA_MODELS_DIR = WORKING / "ollama-model-store"
+OLLAMA_LOG = WORKING / "ollama-server.log"
+OLLAMA_SOURCE_MODEL = "qwen3.6:35b-a3b-coding"
+OLLAMA_MODEL_ALIAS = "qwen3.6-35b-coding-64k"
+OLLAMA_CONTEXT = 65536
+_OLLAMA_PROCESS = None
+_OLLAMA_LAST_GENERATION: dict[str, Any] = {}
+
+
+def install_ollama_if_missing(env: dict[str, str] | None = None) -> str:
+    """Install the official Ollama Linux runtime without replacing Kaggle PyTorch."""
+    binary = shutil.which("ollama")
+    if not binary:
+        run_streaming(["bash", "-lc", "curl -fsSL https://ollama.com/install.sh | sh"],
+                      timeout=1800, env=env, heartbeat_interval=30,
+                      heartbeat_label="Official Ollama installation")
+        binary = shutil.which("ollama")
+    if not binary:
+        raise RuntimeError("Official Ollama installer completed but the ollama binary is unavailable.")
+    version = run_command([binary, "--version"], timeout=30, env=env).stdout.strip()
+    if not version:
+        raise RuntimeError("Could not verify the installed Ollama version.")
+    log("Verified " + version)
+    return version
+
+
+def start_ollama_server(models_dir: Path | None = None, port: int = OLLAMA_PORT) -> str:
+    """Start Ollama bound to loopback only; the public tunnel never targets this port."""
+    global _OLLAMA_PROCESS
+    models_dir = Path(models_dir or OLLAMA_MODELS_DIR)
+    models_dir.mkdir(parents=True, exist_ok=True)
+    if not 1 <= int(port) <= 65535:
+        raise ValueError("OLLAMA_PORT must be between 1 and 65535.")
+    env = os.environ.copy()
+    env.update({"OLLAMA_HOST": f"{OLLAMA_HOST}:{port}", "OLLAMA_MODELS": str(models_dir),
+                "OLLAMA_NUM_PARALLEL": "1", "OLLAMA_MAX_LOADED_MODELS": "1",
+                "OLLAMA_FLASH_ATTENTION": "1", "OLLAMA_KV_CACHE_TYPE": "q8_0"})
+    try:
+        import requests
+        if requests.get(f"http://{OLLAMA_HOST}:{port}/api/tags", timeout=2).ok:
+            # Never silently reuse a daemon attached to a different model-store directory.
+            process_list=subprocess.run(["ps","-eo","pid,args"],text=True,stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,timeout=5,check=False)
+            daemon_pid=None
+            for line in (process_list.stdout or "").splitlines()[1:]:
+                fields=line.strip().split(None,1)
+                if len(fields)==2 and fields[1].strip().endswith("ollama serve"):
+                    daemon_pid=int(fields[0]);break
+            configured=None
+            configured_host=None
+            if daemon_pid:
+                try:
+                    raw=Path(f"/proc/{daemon_pid}/environ").read_bytes().split(b"\0")
+                    configured=next((x.split(b"=",1)[1].decode() for x in raw if x.startswith(b"OLLAMA_MODELS=")),None)
+                    configured_host=next((x.split(b"=",1)[1].decode() for x in raw if x.startswith(b"OLLAMA_HOST=")),None)
+                except Exception:pass
+            if not daemon_pid or not configured:
+                raise RuntimeError("An Ollama server already responds on this port, but its model-store path cannot be verified. Stop it explicitly before retrying.")
+            if Path(configured).resolve()!=models_dir.resolve():
+                raise RuntimeError("An Ollama daemon is already using a different OLLAMA_MODELS directory: "+configured)
+            if configured_host and not configured_host.startswith(("127.0.0.1:","localhost:")):
+                raise RuntimeError("Existing Ollama daemon is not loopback-only: "+configured_host)
+            log("Reusing existing loopback Ollama server with the configured model store.")
+            os.environ.update({k: v for k, v in env.items() if k.startswith("OLLAMA_")})
+            return "reused existing Ollama server"
+    except RuntimeError:
+        raise
+    except Exception:
+        pass
+    OLLAMA_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with OLLAMA_LOG.open("w", encoding="utf-8") as output:
+        _OLLAMA_PROCESS = subprocess.Popen(
+            [shutil.which("ollama") or "ollama", "serve"], stdout=output, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, env=env, start_new_session=True, text=True)
+    os.environ.update({k: v for k, v in env.items() if k.startswith("OLLAMA_")})
+    log(f"Started Ollama PID {_OLLAMA_PROCESS.pid} on {OLLAMA_HOST}:{port}; model store {models_dir}")
+    return str(OLLAMA_LOG)
+
+
+def wait_ollama_health(timeout_seconds: int = 900, port: int = OLLAMA_PORT) -> dict[str, Any]:
+    import requests
+    base = f"http://{OLLAMA_HOST}:{port}"
+    deadline, last = time.monotonic() + timeout_seconds, "no response"
+    while time.monotonic() < deadline:
+        if _OLLAMA_PROCESS is not None and _OLLAMA_PROCESS.poll() is not None:
+            tail = OLLAMA_LOG.read_text(encoding="utf-8", errors="replace")[-4000:] if OLLAMA_LOG.exists() else ""
+            raise RuntimeError("Ollama exited during startup. Recent logs:\n" + redact(tail))
+        try:
+            response = requests.get(base + "/api/tags", timeout=5)
+            if response.ok:
+                return {"status": "ok", "loaded": True, "models": response.json().get("models", [])}
+            last = f"HTTP {response.status_code}"
+        except Exception as exc:
+            last = str(exc)
+        time.sleep(3)
+    raise TimeoutError("Ollama did not become healthy: " + last)
+
+
+def pull_ollama_model(model: str = OLLAMA_SOURCE_MODEL, models_dir: Path | None = None) -> dict[str, Any]:
+    if not model or ":" not in model:
+        raise ValueError("Use the exact Ollama model tag, including its tag suffix.")
+    models_dir = Path(models_dir or OLLAMA_MODELS_DIR)
+    env = os.environ.copy()
+    env.update({"OLLAMA_HOST": f"{OLLAMA_HOST}:{OLLAMA_PORT}", "OLLAMA_MODELS": str(models_dir)})
+    run_streaming(["ollama", "pull", model], timeout=7200, env=env,
+                  heartbeat_interval=30, heartbeat_label="Ollama model pull",
+                  progress_paths=[models_dir])
+    import requests
+    response = requests.post(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/show",
+                             json={"name": model}, timeout=60)
+    response.raise_for_status()
+    details = response.json()
+    return {"model": model, "details": details, "model_store": str(models_dir)}
+
+
+def create_ollama_64k_model(source_model: str = OLLAMA_SOURCE_MODEL,
+                            alias: str = OLLAMA_MODEL_ALIAS,
+                            context: int = OLLAMA_CONTEXT) -> dict[str, Any]:
+    if context != OLLAMA_CONTEXT:
+        raise ValueError("This launcher is pinned to the requested 65,536-token context.")
+    modelfile = WORKING / "Modelfile.qwen35b-64k"
+    modelfile.write_text(
+        f"FROM {source_model}\nPARAMETER num_ctx {context}\nPARAMETER num_predict 4096\n",
+        encoding="utf-8")
+    run_command(["ollama", "create", alias, "-f", str(modelfile)], timeout=1800)
+    import requests
+    response = requests.post(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/show",
+                             json={"name": alias}, timeout=60)
+    response.raise_for_status()
+    details = response.json()
+    parameters = str(details.get("parameters", ""))
+    info = details.get("model_info", {})
+    native = [int(v) for k, v in info.items() if str(k).endswith("context_length")
+              and isinstance(v, (int, float))]
+    if "num_ctx 65536" not in parameters.replace("=", " "):
+        raise RuntimeError("Ollama /api/show did not confirm PARAMETER num_ctx 65536.")
+    if native and max(native) < context:
+        raise RuntimeError(f"Model native context {max(native)} is below requested {context}.")
+    return {"model": alias, "context": context, "native_context_metadata": native or "not exposed",
+            "parameters": parameters, "verified_num_ctx": True}
+
+
+def ollama_gpu_preflight(model_size_gb: float = 23.0) -> dict[str, Any]:
+    """Check the real GPU inventory; do not treat aggregate VRAM as guaranteed usable memory."""
+    inventory = _gpu_inventory()
+    if len(inventory) < 2:
+        raise RuntimeError("Dual-GPU request requires at least two visible NVIDIA GPUs.")
+    if not all("T4" in gpu["name"] for gpu in inventory[:2]):
+        raise RuntimeError("This configuration targets dual NVIDIA T4 GPUs; detected first devices: "
+                           + str([gpu["name"] for gpu in inventory[:2]]))
+    if any(gpu.get("memory_total_mib", 0) < 14000 for gpu in inventory[:2]):
+        raise RuntimeError("Each selected GPU must expose approximately 14 GiB or more VRAM.")
+    free = [gpu.get("memory_free_mib", gpu["memory_total_mib"]) for gpu in inventory[:2]]
+    log("Ollama uses automatic layer placement, not vLLM tensor parallelism. GPU placement will be verified after generation.")
+    return {"engine": "Ollama", "visible_gpu_count": len(inventory),
+            "gpu_names": [x["name"] for x in inventory], "first_two_free_mib": free,
+            "model_size_estimate_gb": model_size_gb, "placement": "automatic; runtime verification required"}
+
+
+def verify_ollama_gpu_allocation(minimum_memory_mib: int = 256) -> dict[str, Any]:
+    """Verify the Ollama runner has a compute allocation on each of the first two GPUs."""
+    import requests
+    ps = requests.get(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/ps", timeout=15)
+    ps.raise_for_status()
+    running = ps.json().get("models", [])
+    if not running:
+        raise RuntimeError("Ollama /api/ps reports no loaded model; run an inference first.")
+    result = subprocess.run(
+        ["nvidia-smi", "--query-compute-apps=pid,gpu_uuid,used_memory", "--format=csv,noheader,nounits"],
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=False)
+    if result.returncode:
+        raise RuntimeError("Could not inspect NVIDIA compute-process allocations: " + redact(result.stderr))
+    uuid_result = subprocess.run(
+        ["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader"],
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=False)
+    mapping = {}
+    for line in (uuid_result.stdout or "").splitlines():
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) == 2:
+            mapping[parts[1]] = int(parts[0])
+    ps_result=subprocess.run(["ps","-eo","pid,args"],text=True,stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,timeout=10,check=False)
+    runner_pids=set()
+    for line in (ps_result.stdout or "").splitlines()[1:]:
+        fields=line.strip().split(None,1)
+        if len(fields)==2 and "ollama runner" in fields[1].lower():
+            try:runner_pids.add(int(fields[0]))
+            except ValueError:pass
+    allocations = {}
+    for line in (result.stdout or "").splitlines():
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) == 3:
+            try:
+                pid, idx, used = int(parts[0]), mapping.get(parts[1]), int(float(parts[2]))
+                if idx is not None and pid in runner_pids:
+                    allocations[idx] = max(allocations.get(idx, 0), used)
+            except ValueError:
+                pass
+    checked = {str(i): allocations.get(i, 0) for i in range(2)}
+    if any(value < minimum_memory_mib for value in checked.values()):
+        raise RuntimeError("Dual-GPU Ollama allocation is UNVERIFIED; per-GPU runner allocations: " + str(checked))
+    return {"status": "verified", "per_gpu_used_memory_mib": checked, "loaded_models": running}
+
+
+def restore_ollama_model_cache(owner: str, slug: str, model_store: Path) -> bool:
+    ds = find_attached_dataset(owner, slug, "ollama-cache-manifest.json")
+    if not ds:
+        log("No Ollama model-store dataset attached; Ollama will pull the exact model tag.")
+        return False
+    manifest = json.loads((ds / "ollama-cache-manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("format") != "ollama.model-store.v1":
+        log("Attached model cache is not an Ollama model store; refusing to treat it as one.")
+        return False
+    if manifest.get("model") != OLLAMA_SOURCE_MODEL:
+        raise RuntimeError("Attached Ollama cache belongs to a different source model tag.")
+    files = manifest.get("files", [])
+    if not files:
+        raise RuntimeError("Ollama model-store manifest is empty.")
+    for item in files:
+        rel = PurePosixPath(item["relative_path"])
+        if rel.is_absolute() or ".." in rel.parts:
+            raise RuntimeError("Unsafe Ollama cache path: " + str(rel))
+        src, dst = ds / item["dataset_name"], model_store.joinpath(*rel.parts)
+        if not src.is_file() or src.stat().st_size != int(item["size"]) or _sha256(src) != item["sha256"]:
+            raise RuntimeError("Ollama model-store file failed integrity validation: " + item["dataset_name"])
+        _copy_verified(src, dst)
+    log("Ollama model store restored and SHA-256 verified.")
+    return True
+
+
+def upload_ollama_model_cache(model_store: Path, username: str, slug: str,
+                              env: dict[str, str], license_confirmed: bool,
+                              force: bool = False) -> bool:
+    if not license_confirmed:
+        log("Ollama model-store upload skipped; confirm upstream model license and private storage first.")
+        return False
+    if not (model_store / "manifests").is_dir() or not (model_store / "blobs").is_dir():
+        raise RuntimeError("OLLAMA_MODELS must contain both manifests/ and blobs/ directories.")
+    files = sorted(p for p in model_store.rglob("*") if p.is_file() and not p.is_symlink())
+    stage = WORKING / "ollama-model-dataset-stage"
+    _clean_stage(stage)
+    entries = []
+    for number, path in enumerate(files, 1):
+        relative = path.relative_to(model_store).as_posix()
+        name = f"{number:05d}__" + re.sub(r"[^A-Za-z0-9._-]+", "__", relative.replace("/", "__"))
+        (stage / name).symlink_to(path.resolve())
+        entries.append({"dataset_name": name, "relative_path": relative,
+                        "size": path.stat().st_size, "sha256": _sha256(path)})
+    manifest = {"format": "ollama.model-store.v1", "model": OLLAMA_SOURCE_MODEL,
+                "files": entries, "total_bytes": sum(x["size"] for x in entries)}
+    (stage / "ollama-cache-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    _write_dataset_metadata(stage, username, slug, "Private Ollama Model Store",
+                            "Private Ollama manifests and content-addressed blobs; keep private.")
+    _upload_create_or_version(stage, username, slug, env, "Update Ollama model store: " + OLLAMA_SOURCE_MODEL)
+    return True
+
+
+def ollama_openai_gateway(ollama_port: int = OLLAMA_PORT, gateway_port: int = 8000) -> int:
+    """Authenticated OpenAI-compatible gateway; strips the bearer token before Ollama."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import urlsplit
+    import requests
+    global _PUBLIC_PROXY_SERVER, _PUBLIC_PROXY_PORT
+    if _PUBLIC_PROXY_SERVER is not None:
+        _PUBLIC_PROXY_SERVER.shutdown()
+        _PUBLIC_PROXY_SERVER.server_close()
+        _PUBLIC_PROXY_SERVER = None
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+        def log_message(self, fmt: str, *args: Any) -> None: return
+        def _json(self, status: int, data: dict[str, Any]) -> None:
+            raw = json.dumps(data).encode()
+            self.send_response(status); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw))); self.send_header("Cache-Control", "no-store")
+            self.end_headers(); self.wfile.write(raw)
+        def _handle(self) -> None:
+            path = urlsplit(self.path).path
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            body = self.rfile.read(length) if length else None
+            if path == "/health" and self.command in {"GET", "HEAD"}:
+                try:
+                    r=requests.get(f"http://{OLLAMA_HOST}:{ollama_port}/api/tags",timeout=5)
+                    self._json(200 if r.ok else 503,{"status":"ok" if r.ok else "unavailable","engine":"ollama"})
+                except Exception as exc: self._json(503,{"status":"unavailable","error":str(exc)[:200]})
+                return
+            if path in {"/","/dashboard"} and self.command in {"GET","HEAD"}:
+                page=_DASHBOARD_HTML.replace("vLLM","Ollama").replace("VLLM","OLLAMA").encode()
+                self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8")
+                self.send_header("Content-Length",str(len(page)));self.send_header("Cache-Control","no-store");self.end_headers()
+                if self.command!="HEAD": self.wfile.write(page)
+                return
+            if path == "/dashboard/login" and self.command == "POST":
+                try: token=_dashboard_login(json.loads(body or b"{}").get("api_key"))
+                except Exception: token=None
+                self._json(200,{"token":token,"expires_in":_DASHBOARD_SESSION_TTL} if token else {"error":"Invalid API key."})
+                return
+            if path in {"/dashboard/status","/dashboard/chat"}:
+                h=self.headers.get("Authorization",""); token=h[7:] if h.startswith("Bearer ") else ""
+                if not _dashboard_session_valid(token): self._json(401,{"error":"Dashboard session expired or unauthorized."});return
+                try:
+                    if path=="/dashboard/status" and self.command=="GET": self._json(200,ollama_dashboard_status(ollama_port,token))
+                    elif path=="/dashboard/chat" and self.command=="POST":
+                        p=json.loads(body or b"{}"); answer=ollama_dashboard_chat(p.get("message",""),ollama_port,p.get("history"))
+                        self._json(200,{"response":answer,"metrics":_OLLAMA_LAST_GENERATION})
+                    else:self._json(405,{"error":"Method not allowed."})
+                except Exception as exc:self._json(502,{"error":redact(str(exc))[:600]})
+                return
+            if not path.startswith("/v1/"):
+                self.send_error(404);return
+            auth=self.headers.get("Authorization","")
+            expected=_read_key()
+            supplied=auth[7:] if auth.startswith("Bearer ") else ""
+            if not supplied or not secrets.compare_digest(supplied,expected):
+                self._json(401,{"error":{"message":"Unauthorized","type":"authentication_error"}});return
+            if path not in {"/v1/models","/v1/chat/completions","/v1/completions","/v1/embeddings"}:
+                self.send_error(404);return
+            headers={k:v for k,v in self.headers.items() if k.lower() not in {"host","authorization","connection","content-length","transfer-encoding"}}
+            headers["Accept-Encoding"]="identity"
+            try:
+                upstream=requests.request(self.command,f"http://{OLLAMA_HOST}:{ollama_port}{self.path}",
+                    headers=headers,data=body,stream=True,timeout=(10,None),allow_redirects=False)
+                self.send_response(upstream.status_code)
+                for k,v in upstream.headers.items():
+                    if k.lower() not in {"connection","content-length","transfer-encoding","keep-alive"}:self.send_header(k,v)
+                self.send_header("Connection","close");self.end_headers()
+                for chunk in upstream.iter_content(65536):
+                    if chunk:self.wfile.write(chunk);self.wfile.flush()
+                upstream.close()
+            except Exception as exc:
+                self._json(502,{"error":{"message":"Ollama upstream unavailable: "+str(exc)[:160]}})
+        do_GET=_handle;do_POST=_handle;do_HEAD=_handle
+    server=ThreadingHTTPServer(("127.0.0.1",int(gateway_port)),Handler);server.daemon_threads=True
+    threading.Thread(target=server.serve_forever,name="ollama-auth-gateway",daemon=True).start()
+    _PUBLIC_PROXY_SERVER=server;_PUBLIC_PROXY_PORT=server.server_address[1]
+    log(f"Authenticated Ollama gateway listening on 127.0.0.1:{_PUBLIC_PROXY_PORT}; upstream remains loopback-only.")
+    return int(_PUBLIC_PROXY_PORT)
+
+
+def launch_ollama(model: str = OLLAMA_MODEL_ALIAS, gateway_port: int = 8000) -> str:
+    import requests
+    tags=requests.get(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/tags",timeout=10)
+    tags.raise_for_status()
+    names=[x.get("name") for x in tags.json().get("models",[])]
+    if model not in names and not any(x and x.split(":")[0]==model for x in names):
+        raise RuntimeError("Required Ollama model is not installed: "+model)
+    return str(ollama_openai_gateway(OLLAMA_PORT,gateway_port))
+
+
+def verify_ollama_gateway(gateway_port: int = 8000, expected_model: str = OLLAMA_MODEL_ALIAS) -> dict[str, Any]:
+    import requests
+    base=f"http://127.0.0.1:{gateway_port}"
+    unauth=requests.get(base+"/v1/models",timeout=10)
+    if unauth.status_code not in (401,403):raise RuntimeError("Gateway failed to reject unauthenticated /v1/models.")
+    headers={"Authorization":"Bearer "+_read_key()}
+    models=requests.get(base+"/v1/models",headers=headers,timeout=20);models.raise_for_status()
+    ids=[x.get("id") for x in models.json().get("data",[]) if isinstance(x,dict)]
+    matched=next((item for item in ids if item==expected_model or item==expected_model+":latest"),None)
+    if not matched:raise RuntimeError("Expected model not advertised: "+str(ids))
+    return {"unauthenticated_status":unauth.status_code,"authenticated_status":models.status_code,"models":ids}
+
+
+def ollama_dashboard_chat(message: str, port: int = OLLAMA_PORT,
+                          history: list[dict[str,str]] | None = None) -> str:
+    import requests
+    if not isinstance(message,str) or not message.strip():raise ValueError("Message cannot be empty.")
+    messages=[]
+    for item in (history or [])[-38:]:
+        if isinstance(item,dict) and item.get("role") in {"user","assistant"} and isinstance(item.get("content"),str):
+            messages.append({"role":item["role"],"content":item["content"]})
+    messages.append({"role":"user","content":message})
+    payload={"model":OLLAMA_MODEL_ALIAS,"messages":messages,"stream":False,
+             "options":{"num_ctx":OLLAMA_CONTEXT,"num_predict":2048}}
+    response=requests.post(f"http://{OLLAMA_HOST}:{port}/api/chat",json=payload,timeout=600)
+    response.raise_for_status();data=response.json()
+    answer=data.get("message",{}).get("content","")
+    if not answer:raise RuntimeError("Ollama returned an empty response.")
+    eval_count=data.get("eval_count");eval_ns=data.get("eval_duration")
+    prompt_count=data.get("prompt_eval_count");prompt_ns=data.get("prompt_eval_duration")
+    _OLLAMA_LAST_GENERATION.clear()
+    _OLLAMA_LAST_GENERATION.update({
+        "output_tokens":eval_count,
+        "output_tokens_per_second":round(eval_count/(eval_ns/1e9),2) if eval_count and eval_ns else None,
+        "input_tokens":prompt_count,
+        "input_tokens_per_second":round(prompt_count/(prompt_ns/1e9),2) if prompt_count and prompt_ns else None,
+        "eval_duration_ns":eval_ns,"prompt_eval_duration_ns":prompt_ns,
+        "source":"Ollama /api/chat response"})
+    return answer
+
+
+def ollama_dashboard_status(port: int = OLLAMA_PORT, session_token: str = "") -> dict[str, Any]:
+    import requests
+    try:
+        tags=requests.get(f"http://{OLLAMA_HOST}:{port}/api/tags",timeout=8);tags.raise_for_status()
+        ps=requests.get(f"http://{OLLAMA_HOST}:{port}/api/ps",timeout=8);ps.raise_for_status()
+        models=[x.get("name") for x in tags.json().get("models",[])]
+        running=ps.json().get("models",[])
+        hardware=hardware_summary()
+        return {"server":True,"models":models,"running_models":running,"gpus":hardware.get("gpus",[]),
+                "metrics":dict(_OLLAMA_LAST_GENERATION),"gpu_count":hardware.get("gpu_count",0),
+                "updated_at":time.time()}
+    except Exception as exc:
+        return {"server":False,"models":[],"running_models":[],"gpus":hardware_summary().get("gpus",[]),
+                "metrics":dict(_OLLAMA_LAST_GENERATION),"error":str(exc)[:200],"updated_at":time.time()}
+
+
+def stop_ollama_server() -> None:
+    global _OLLAMA_PROCESS
+    stop_vllm_server()
+    if _OLLAMA_PROCESS is not None and _OLLAMA_PROCESS.poll() is None:
+        _OLLAMA_PROCESS.terminate()
+        try:_OLLAMA_PROCESS.wait(timeout=15)
+        except subprocess.TimeoutExpired:_OLLAMA_PROCESS.kill();_OLLAMA_PROCESS.wait(timeout=5)
+        log("Ollama server stopped.")
+
+
+def ollama_opencode_config_snippet(public_url: str, model_id: str = OLLAMA_MODEL_ALIAS) -> str:
+    provider={"name":"Kaggle Ollama","package":"@opencode/ai/providers/openai-compatible",
+        "settings":{"baseURL":public_url.rstrip("/")+"/v1","apiKey":"{env:OLLAMA_API_KEY}"},
+        "models":{model_id:{"name":"Qwen3.6 35B A3B Coding (Ollama, 64K)",
+        "modelID":model_id,"capabilities":{"tools":True,"input":["text"],"output":["text"]},
+        "limit":{"context":OLLAMA_CONTEXT,"output":4096}}}}
+    return json.dumps({"$schema":"https://opencode.ai/config.json",
+        "model":"ollama-kaggle/"+model_id,"providers":{"ollama-kaggle":provider}},indent=2)
+
+
+def read_ollama_metrics(port: int = OLLAMA_PORT) -> dict[str, Any]:
+    """Expose only real Ollama request counters and /api/ps state."""
+    import requests
+    response=requests.get(f"http://{OLLAMA_HOST}:{port}/api/ps",timeout=10);response.raise_for_status()
+    return {"available":bool(_OLLAMA_LAST_GENERATION),"metrics":dict(_OLLAMA_LAST_GENERATION),
+            "running_models":response.json().get("models",[]),"source":"Ollama /api/chat and /api/ps"}
+
+
+
+def start_ollama_quick_tunnel(existing_url: str | None = None,
+                              log_path: Path | None = None,
+                              gateway_port: int = 8000,
+                              timeout_seconds: int = 180) -> str:
+    """Expose only the authenticated gateway over Cloudflare HTTP/2/IPv4."""
+    global _CLOUDFLARED_PROCESS
+    import requests
+    base=f"http://127.0.0.1:{gateway_port}"
+    if not requests.get(base+"/health",timeout=8).ok:
+        raise RuntimeError("Authenticated Ollama gateway health failed; tunnel not started.")
+    if existing_url:
+        r=requests.get(existing_url.rstrip("/")+"/health",timeout=12)
+        if r.ok:return existing_url.rstrip("/")
+        raise RuntimeError("Supplied Cloudflare URL is not reachable.")
+    install_cloudflared_if_missing()
+    log_path=log_path or (WORKING/"cloudflared-ollama.log")
+    command=[str(CLOUDFLARED_BIN),"tunnel","--no-autoupdate","--protocol","http2",
+             "--edge-ip-version","4","--url",base]
+    with log_path.open("w",encoding="utf-8") as output:
+        process=subprocess.Popen(command,stdout=output,stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,start_new_session=True,text=True)
+    _CLOUDFLARED_PROCESS=process
+    deadline=time.monotonic()+timeout_seconds
+    while time.monotonic()<deadline:
+        time.sleep(2)
+        if process.poll() is not None:
+            raise RuntimeError("cloudflared exited: "+log_path.read_text(encoding="utf-8",errors="replace")[-3000:])
+        url=_extract_tunnel_url(log_path.read_text(encoding="utf-8",errors="replace"))
+        if url:
+            try:
+                if requests.get(url+"/health",timeout=10).ok:
+                    log("Authenticated Ollama gateway verified through Cloudflare HTTP/2/IPv4.")
+                    return url
+            except Exception:pass
+    process.terminate()
+    raise TimeoutError("Cloudflare did not pass the Ollama gateway health check. See "+str(log_path))
+
+
+def verify_ollama_public_endpoint(public_url: str, expected_model: str = OLLAMA_MODEL_ALIAS) -> dict[str, Any]:
+    import requests
+    base=public_url.rstrip("/")
+    unauth=requests.get(base+"/v1/models",timeout=20)
+    if unauth.status_code not in (401,403):
+        raise RuntimeError("Public gateway did not reject unauthenticated /v1/models.")
+    headers={"Authorization":"Bearer "+_read_key(),"Content-Type":"application/json"}
+    models=requests.get(base+"/v1/models",headers=headers,timeout=30);models.raise_for_status()
+    ids=[x.get("id") for x in models.json().get("data",[]) if isinstance(x,dict)]
+    matched=next((item for item in ids if item==expected_model or item==expected_model+":latest"),None)
+    if not matched:raise RuntimeError("Expected Ollama model is not advertised: "+str(ids))
+    chat=requests.post(base+"/v1/chat/completions",headers=headers,
+        json={"model":matched,"messages":[{"role":"user","content":"Reply exactly: Ollama inference verified."}],
+              "max_tokens":24,"stream":False},timeout=600)
+    chat.raise_for_status()
+    choices=chat.json().get("choices",[])
+    answer=choices[0].get("message",{}).get("content","") if choices else ""
+    if not answer:raise RuntimeError("OpenAI-compatible Ollama inference returned an empty response.")
+    print("Authenticated Ollama inference response:",str(answer)[:400])
+    return {"model_id":expected_model,"url":base,"unauthenticated_status":unauth.status_code,
+            "authenticated_status":chat.status_code,"generated_response":str(answer)[:400]}
+
+
+def verify_ollama_model_context(model: str = OLLAMA_MODEL_ALIAS,
+                                context: int = OLLAMA_CONTEXT) -> dict[str, Any]:
+    import requests
+    response=requests.post(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/show",
+                           json={"name":model},timeout=60)
+    response.raise_for_status();data=response.json()
+    params=str(data.get("parameters","")).replace("="," ")
+    if f"num_ctx {context}" not in params:
+        raise RuntimeError("Ollama model does not report the required num_ctx "+str(context))
+    model_info=data.get("model_info",{})
+    native=[int(v) for k,v in model_info.items() if str(k).endswith("context_length") and isinstance(v,(int,float))]
+    if native and max(native)<context:
+        raise RuntimeError("Model's declared native context is below the requested context.")
+    return {"model":model,"requested_context":context,"num_ctx_verified":True,
+            "native_context":max(native) if native else "not exposed by model metadata"}
+
+
+# Ollama key compatibility: the same private random key is used by the gateway and OpenCode.
+API_KEY_FILE = Path("/tmp/ollama_api_key")
+def ensure_api_key(value: str | None = None) -> str:
+    key=(value or os.environ.get("OLLAMA_API_KEY") or os.environ.get("VLLM_API_KEY") or "").strip() or secrets.token_urlsafe(32)
+    API_KEY_FILE.write_text(key+"\n",encoding="utf-8");API_KEY_FILE.chmod(0o600)
+    os.environ["OLLAMA_API_KEY"]=key
+    return key
+
+def _read_key() -> str:
+    key=os.environ.get("OLLAMA_API_KEY","").strip()
+    if not key and API_KEY_FILE.is_file():key=API_KEY_FILE.read_text(encoding="utf-8").strip()
+    if not key:raise RuntimeError("Ollama gateway API key is unavailable; run ensure_api_key().")
+    return key
+
+
+def upload_runtime_cache(username: str, slug: str, env: dict[str,str], force: bool = False) -> bool:
+    """Store portable runtime metadata; Ollama CLI is installed per Kaggle session."""
+    try:
+        import torch
+        torch_version,cuda_version=torch.__version__,torch.version.cuda
+    except Exception:torch_version,cuda_version=None,None
+    try:ollama_version=subprocess.run(["ollama","--version"],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=20,check=False).stdout.strip()
+    except Exception:ollama_version=None
+    cloudflared_cmd=shutil.which("cloudflared")
+    cloudflared_version=None
+    if cloudflared_cmd:
+        v=subprocess.run([cloudflared_cmd,"--version"],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=30,check=False)
+        cloudflared_version=(v.stdout or "").strip()
+    meta={"format":RUNTIME_CACHE_FORMAT,"python":platform.python_version(),"machine":platform.machine(),
+          "torch":torch_version,"cuda":cuda_version,"ollama":ollama_version,
+          "gpu_names":_gpu_names(),"cloudflared_version":cloudflared_version}
+    stage=WORKING/"ollama-runtime-dataset-stage";_clean_stage(stage)
+    (stage/"runtime-manifest.json").write_text(json.dumps(meta,indent=2)+"\n",encoding="utf-8")
+    if cloudflared_cmd:
+        shutil.copy2(Path(cloudflared_cmd).resolve(),stage/"cloudflared");(stage/"cloudflared").chmod(0o755)
+    _write_dataset_metadata(stage,username,slug,"Private Ollama Environment Cache",
+        "Portable runtime metadata and optional cloudflared binary; Ollama is installed for each Kaggle session.")
+    attached=find_attached_dataset(username,slug,"runtime-manifest.json")
+    if attached and not force:
+        try:
+            if json.loads((attached/"runtime-manifest.json").read_text(encoding="utf-8"))==meta:
+                log("Ollama environment cache matches; skipping duplicate upload.");return False
+        except Exception:pass
+    _upload_create_or_version(stage,username,slug,env,"Update Ollama environment cache")
+    return True
