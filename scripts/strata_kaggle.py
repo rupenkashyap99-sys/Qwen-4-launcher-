@@ -488,6 +488,9 @@ def verify_model_config(model_path: Path, model_id: str, max_model_len: int,
         raise RuntimeError(f"Checkpoint declares {declared} quantization, not {quantization}.")
     if not any((model_path / name).is_file() for name in ("tokenizer.json", "tokenizer.model")):
         raise RuntimeError("Checkpoint tokenizer files are missing.")
+    weight_files = list(model_path.glob("*.safetensors"))
+    if not weight_files or sum(path.stat().st_size for path in weight_files) < 1024**3:
+        raise RuntimeError("Checkpoint safetensors are missing or unexpectedly small; refusing incomplete model launch.")
     return {"model_id": model_id, "architecture": config["architectures"][0],
             "model_type": config["model_type"], "native_context": native_context,
             "quantization": declared or "none"}
