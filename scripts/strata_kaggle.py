@@ -501,7 +501,7 @@ def download_model(model_id: str, model_cache_dir: Path, revision: str = "main")
     model_cache_dir.mkdir(parents=True, exist_ok=True)
     if not _cached_model_path(model_cache_dir):
         log("Downloading Hugging Face checkpoint " + model_id + "; this is a large first download.")
-        snapshot_download(repo_id=model_id, revision=revision, local_dir=str(model_cache_dir), resume_download=True)
+        snapshot_download(repo_id=model_id, revision=revision, local_dir=str(model_cache_dir))
     else:
         log("Reusing existing Hugging Face snapshot at " + str(model_cache_dir))
     if not _cached_model_path(model_cache_dir):
@@ -881,7 +881,7 @@ def upload_model_cache(data_dir: Path, username: str, slug: str, family: str, va
         return False
     if not _cached_model_path(data_dir):
         raise RuntimeError("No complete Hugging Face checkpoint found at " + str(data_dir))
-    files = sorted(p for p in data_dir.rglob("*") if p.is_file() and not p.is_symlink()
+    files = sorted(p for p in data_dir.rglob("*") if p.is_file()
                    and ".cache" not in p.parts and not p.name.endswith(".part"))
     if not files:
         raise RuntimeError("No model snapshot files found.")
