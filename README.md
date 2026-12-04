@@ -1,150 +1,138 @@
-# Qwen3.6-35B-A3B on Kaggle GPU
+# Qwen3.6-35B-A3B FP8 on Kaggle with vLLM
 
-[![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/rupenkashyap99-sys/Run-qwen3.6-35b-a3b-coding-kaggle/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb)
+[![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/rupenkashyap99-sys/Vllm-qwen-launcher/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Kaggle%20GPU-20BEFF)
-![Model](https://img.shields.io/badge/model-Qwen3.6--35B--A3B-blue)
+![Engine](https://img.shields.io/badge/engine-vLLM-blue)
 
-**This repository contains a Kaggle notebook for running Qwen3.6-35B-A3B with Strata, optionally saving model/runtime caches to your own private Kaggle Datasets, and exposing an authenticated OpenAI-compatible endpoint through a temporary Cloudflare Quick Tunnel.**
+This repository preserves the existing Kaggle notebook and Python helper layout while replacing the previous inference runtime with the **real vLLM serving engine**. It downloads the official Hugging Face Qwen3.6 FP8 checkpoint, validates GPU and tensor-parallel compatibility, launches an authenticated OpenAI-compatible API, and optionally exposes it through a temporary Cloudflare Quick Tunnel.
 
 ## Repository details
 
 | Item | Details |
 |---|---|
-| Repository | `rupenkashyap99-sys/Run-qwen3.6-35b-a3b-coding-kaggle` |
-| Main notebook | `notebooks/Strata_Kaggle_Launcher.ipynb` |
-| Model | Qwen3.6-35B-A3B |
-| Strata model family | `qwen36` |
-| Quantization | `UD-Q4_K_XL` (Unsloth Dynamic 4-bit GGUF) |
-| Context setting | `64k` |
-| Intended accelerator | Kaggle NVIDIA GPU |
-| API access | Temporary HTTPS endpoint with API-key protection |
-| Client example | OpenCode Desktop |
+| Repository | `rupenkashyap99-sys/Vllm-qwen-launcher` |
+| Notebook | `notebooks/Strata_Kaggle_Launcher.ipynb` (original path and 21 cells preserved) |
+| Helper | `scripts/strata_kaggle.py` (original module path preserved) |
+| Model | `Qwen/Qwen3.6-35B-A3B-FP8` |
+| Checkpoint format | Hugging Face Transformers / safetensors |
+| Checkpoint size | Approximately 37.5 GB |
+| Engine | vLLM >= 0.19.0 |
+| Context | 65,536 tokens in the notebook; native model context is 262,144 |
+| API | Authenticated OpenAI-compatible `/v1` |
+| Tunnel | Temporary Cloudflare Quick Tunnel |
+| Client | OpenCode Desktop |
 
-## Open this repository's notebook in Kaggle
+## Open the notebook in Kaggle
 
-[**Import this notebook into Kaggle →**](https://kaggle.com/kernels/welcome?src=https://github.com/rupenkashyap99-sys/Run-qwen3.6-35b-a3b-coding-kaggle/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb)
+[**Import this repository's notebook into Kaggle →**](https://kaggle.com/kernels/welcome?src=https://github.com/rupenkashyap99-sys/Vllm-qwen-launcher/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb)
 
-Or use the **Open in Kaggle** badge at the top of this README. It points to the notebook in **this repository**, not the original DevZoneX repository.
-
-If the import page does not open automatically:
-
-1. Open [Kaggle's notebook import page](https://www.kaggle.com/notebooks/welcome).
-2. Choose **Load from URL**.
-3. Paste this exact URL:
+If the import page does not open automatically, choose **New Notebook → Load from URL** and paste:
 
 ```text
-https://github.com/rupenkashyap99-sys/Run-qwen3.6-35b-a3b-coding-kaggle/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb
+https://github.com/rupenkashyap99-sys/Vllm-qwen-launcher/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb
 ```
 
-The import creates a copy in your Kaggle account. It does not automatically attach your private Kaggle Datasets or share your Kaggle Secrets.
+The imported notebook is a copy. Kaggle Secrets and private datasets must be attached/configured separately.
 
-## Model and resource notes
+## Model and hardware compatibility
 
-The notebook is preset to:
+The default checkpoint is the official `Qwen/Qwen3.6-35B-A3B-FP8` Hugging Face repository. Its model configuration declares the `qwen3_5_moe` architecture and FP8 quantization. The model's published vLLM guidance recommends vLLM 0.19.0 or newer.
 
-```python
-MODEL_FAMILY = "qwen36"
-MODEL_VARIANT = "UD-Q4_K_XL"
-CONTEXT = "64k"
-VISION = "off"
-GPU_IDS = ""
-```
+- The previous `UD-Q4_K_XL` GGUF is **not** loaded by this vLLM workflow.
+- The checkpoint's native context is 262,144 tokens; this notebook requests 65,536.
+- vLLM supports FP8 checkpoints on Turing/Ampere as weight-only W8A16 where supported by the selected kernels, and native FP8 compute on Ada/Hopper/Blackwell-class hardware.
+- The helper checks compute capability, visible GPU count, per-GPU VRAM, selected TP size and estimated weight/runtime headroom.
+- The official FP8 checkpoint is about 37.5 GB before runtime and KV-cache overhead. Two 16-GB T4 GPUs do not have enough aggregate VRAM for this checkpoint. A larger compatible accelerator configuration is required.
+- Auto TP chooses a compatible value among 1, 2, 4 and 8. Manual TP failures stop the launch; there is no silent fallback.
 
-- **Model:** Qwen3.6-35B-A3B — 35B total parameters and approximately 3B active parameters per token.
-- **Model files:** Strata's model guide lists approximately 22.9 GB for the Q4 model and about 0.9 GB for the picture-reader file. Vision is disabled in this notebook by default.
-- **Memory:** The Strata guide gives roughly 32 GB system RAM as a planning figure for this quantization. This is not a guarantee of fit. The 64K context setting adds memory pressure; actual requirements depend on GPU VRAM, available system RAM, engine settings and the runtime.
-- **Hardware support:** The Qwen3.6 Strata path supports NVIDIA and AMD GPUs. This repository targets Kaggle's available NVIDIA GPU accelerators.
-
-These are upstream planning estimates, not results guaranteed for every Kaggle session. The notebook has not been validated on every GPU/account configuration. Review the generated Strata launch plan before allowing large downloads.
-
-Model reference: [Strata Qwen3.6-35B-A3B compatibility guide](https://github.com/Niko1221/Strata/blob/main/docs/MODELS.md#qwen36-35b-a3b).
+These checks are conservative planning checks, not a substitute for actual Kaggle inference. Model loading can still fail because of CUDA, driver, kernel, runtime-memory or platform constraints.
 
 ## What the notebook does
 
-1. Checks Kaggle environment, GPU visibility, Internet access, secrets and attached datasets.
-2. Lets you configure the Strata model, context length, GPU selection and cache behavior.
-3. Restores your own model/runtime cache datasets when attached, or installs Strata and fetches required files.
-4. Displays the Strata launch plan so you can review it before starting.
-5. Launches the model and starts/reuses a Cloudflare Quick Tunnel.
-6. Checks the health endpoint and verifies API-key protection and authenticated generation.
-7. Optionally uploads model and runtime caches to separate Kaggle Datasets owned by you.
-8. Prints the temporary OpenAI-compatible base URL and connection details for OpenCode.
+1. Loads Kaggle credentials from the Kaggle Secrets store without printing them.
+2. Clones/updates this repository and imports the existing helper module.
+3. Restores a private Hugging Face snapshot cache when attached, or downloads the official checkpoint.
+4. Installs and verifies vLLM >= 0.19.0 using the active CUDA/PyTorch environment.
+5. Validates checkpoint architecture, tokenizer, quantization and 65,536-token context.
+6. Detects GPUs and validates tensor parallelism and VRAM before launch.
+7. Starts the official `vllm serve` command with API-key authentication.
+8. Waits for model loading, checks local API authentication, and only then starts Cloudflare.
+9. Verifies unauthenticated rejection, authenticated model listing and a real chat completion.
+10. Checks GPU allocations after inference and optionally monitors Prometheus/NVIDIA metrics.
+11. Optionally uploads the model snapshot and environment metadata to separate private Kaggle Datasets.
+12. Prints an OpenCode-compatible provider configuration and provides a deliberate API-key retrieval cell.
 
-## Setup
+## Kaggle setup
 
-### 1. Configure Kaggle
+### 1. Configure the notebook
 
-- Import the notebook using the button or URL above.
-- Enable **Internet** and select an available NVIDIA GPU accelerator.
-- Add a Kaggle API token under **Add-ons → Secrets** with the exact name `KAGGLE_API_TOKEN`.
-- Enable access to that secret for the imported notebook.
+- Enable **Internet**.
+- Select an NVIDIA GPU accelerator.
+- Add a Kaggle Secret named `KAGGLE_API_TOKEN` and enable notebook access.
+- Edit `KAGGLE_USERNAME` in the configuration cell.
+- Leave `API_KEY = None` to generate a random key; do not put a key into notebook source.
+- Keep `I_CONFIRM_MODEL_LICENSE_AND_PRIVATE_STORAGE = False` unless you have reviewed and accepted the model terms for a private copy.
 
-Never paste your Kaggle token into notebook source, GitHub, screenshots or chat.
+### 2. Run cells in order
 
-### 2. Edit the notebook configuration
+Run all 21 cells from top to bottom. Review the launch plan before starting vLLM. Wait for local health, API authentication, public tunnel and actual generation checks to pass before connecting OpenCode.
 
-In the **USER CONFIGURATION** cell, replace the placeholder with your Kaggle username:
+### 3. Private cache datasets
 
-```python
-KAGGLE_USERNAME = "your-kaggle-username"
-```
+The notebook stores two separate datasets:
 
-The model is preset to Qwen3.6-35B-A3B, Q4, with a 64K context. If the launch plan reports insufficient resources, reduce the context setting and review the plan again.
+- `vllm-model-qwen36-35b-a3b-fp8` — flattened Hugging Face snapshot files plus a path/size/SHA-256 manifest. Upload requires the explicit model-license confirmation.
+- `vllm-environment-cache` — Python/PyTorch/CUDA/vLLM/GPU metadata and an optional portable cloudflared binary. GPU-specific vLLM Python binaries are deliberately rebuilt for each runtime.
 
-### 3. Run cells in order
+Keep both datasets private. The uploader does not request public visibility. Kaggle may need time to process each dataset after upload.
 
-Run the notebook from top to bottom. Read the plan output before allowing the model download or launch. Wait for the health and authenticated API checks to pass before connecting a client.
+### 4. Connect OpenCode
 
-### 4. Optional private cache datasets
+After the public authenticated chat test succeeds:
 
-The notebook can save two separate caches under your Kaggle account:
+1. Copy the printed provider JSON into your existing OpenCode config's `provider` map.
+2. Set `VLLM_API_KEY` on the computer running OpenCode to the key retrieved in the final notebook cell.
+3. Use the printed `https://…trycloudflare.com/v1` base URL.
+4. Keep the Kaggle runtime and tunnel alive while using the endpoint.
 
-- `strata-model-qwen36-ud-q4_k_xl` — model files and manifest.
-- `strata-runtime-cache` — Strata runtime cache and manifest.
+The Quick Tunnel URL changes when its process/session restarts. Update the OpenCode base URL when that happens.
 
-Attach your own datasets through **Add Input** when starting a later session. Keep both datasets private. Model-cache upload is gated by an explicit license/private-storage confirmation in the notebook. Check the model terms before enabling it.
+## Security
 
-### 5. Connect OpenCode
-
-After the notebook starts successfully:
-
-1. Copy the current HTTPS base URL printed by the notebook.
-2. Retrieve the API key privately using the Strata command shown in the notebook.
-3. Add the printed provider configuration to your OpenCode configuration.
-4. Keep the Kaggle session and tunnel running while using the endpoint.
-
-The Quick Tunnel URL is temporary and can change after a restart. Update the OpenCode base URL when that happens. Do not share the URL or API key publicly.
-
-## Security notes
-
-- Never commit Kaggle tokens, API keys, OpenCode key files, model weights or runtime archives.
-- Do not print secrets in notebook output.
-- Verify that unauthenticated API requests are rejected before using the public tunnel.
-- Keep cache datasets private and confirm their visibility in Kaggle.
-- Stop the server and tunnel when finished. A Kaggle notebook session is not a permanent production server.
+- Kaggle credentials are read from Secrets and written to a temporary file with restricted permissions.
+- The vLLM API key is generated randomly when not supplied and stored in a temporary owner-only file.
+- The key is not printed by normal logs or included in the repository.
+- vLLM API authentication is checked locally before starting the public tunnel.
+- The public endpoint must reject unauthenticated `/v1/models` requests with HTTP 401/403.
+- Keep the API key, Cloudflare URL, Kaggle token and private model datasets confidential.
+- Stop the server/tunnel when finished. Kaggle notebooks are not permanent hosting infrastructure.
 
 ## Project files
 
-- `notebooks/Strata_Kaggle_Launcher.ipynb` — main Kaggle notebook.
-- `scripts/strata_kaggle.py` — helper functions for setup, cache restore/upload, launch and checks.
-- `tests/test_strata_kaggle.py` — helper tests.
-- `docs/kaggle-setup.md` — Kaggle setup notes.
-- `docs/opencode-setup.md` — OpenCode connection notes.
-- `docs/troubleshooting.md` — troubleshooting guide.
+- `notebooks/Strata_Kaggle_Launcher.ipynb` — original 21-cell Kaggle notebook, migrated in place.
+- `scripts/strata_kaggle.py` — original helper module path, migrated to vLLM.
+- `tests/test_strata_kaggle.py` — unit tests for vLLM helpers.
+- `docs/kaggle-setup.md` — setup and cache workflow.
+- `docs/opencode-setup.md` — OpenCode provider setup.
+- `docs/troubleshooting.md` — model, GPU, API and tunnel troubleshooting.
 
 ## Development checks
 
-Run these commands in a Python environment:
-
 ```bash
-python -m pip install --upgrade pytest
 python -m compileall -q scripts tests
 python -m pytest -q
 ```
 
-Passing unit tests does not replace a full Kaggle integration test of model download, launch, tunnel security, cache restore and OpenCode connectivity.
+Unit tests do not replace a real Kaggle GPU integration test. The repository CI can validate Python logic and notebook structure, but actual model loading, TP participation, Cloudflare connectivity and generation must be run in a Kaggle GPU session.
+
+## References
+
+- [Official Qwen3.6-35B-A3B model card](https://huggingface.co/Qwen/Qwen3.6-35B-A3B)
+- [Official Qwen3.6-35B-A3B-FP8 checkpoint](https://huggingface.co/Qwen/Qwen3.6-35B-A3B-FP8)
+- [vLLM FP8 hardware support](https://docs.vllm.ai/en/latest/features/quantization/fp8/)
+- [OpenCode provider configuration](https://opencode.ai/docs/providers)
 
 ## License
 
-Original repository code and documentation are licensed under [MIT](LICENSE). Qwen model files, Strata and other third-party components retain their own licenses and terms.
+Original repository code and documentation are licensed under [MIT](LICENSE). Model weights and third-party components retain their own licenses and terms.
