@@ -195,7 +195,7 @@ class OllamaKaggleTests(unittest.TestCase):
             with patch.object(sk, "OLLAMA_LOG", Path(tmp) / "ollama.log"), \
                  patch("requests.get", side_effect=requests.ConnectionError("offline")), \
                  patch("shutil.which", return_value="/usr/bin/ollama"), \
-                 patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "PID COMMAND\\n", "")), \
+                 patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "PID COMMAND\n", "")), \
                  patch("subprocess.Popen", return_value=process) as popen:
                 sk.start_ollama_server(Path(tmp) / "models")
             args = popen.call_args
@@ -404,7 +404,7 @@ class OllamaKaggleTests(unittest.TestCase):
         source = SCRIPT.read_text(encoding="utf-8")
         self.assertIn("text/event-stream; charset=utf-8", source)
         self.assertIn("on_token=lambda token_piece", source)
-        self.assertIn("buffer.split('\\n\\n')", source)
+        self.assertIn("buffer.split('\n\n')", source)
         self.assertIn("pending.textContent=answer", source)
 
     def test_launch_warms_verified_64k_model_before_gateway(self):
@@ -424,9 +424,9 @@ class OllamaKaggleTests(unittest.TestCase):
         api = MagicMock()
         api.json.return_value = {"models": [{"name": sk.OLLAMA_MODEL_ALIAS}]}
         completed = [
-            subprocess.CompletedProcess([], 0, "123, GPU-0, 4096\\n123, GPU-1, 3072\\n", ""),
-            subprocess.CompletedProcess([], 0, "0, GPU-0\\n1, GPU-1\\n", ""),
-            subprocess.CompletedProcess([], 0, "PID COMMAND\\n123 ollama runner\\n", ""),
+            subprocess.CompletedProcess([], 0, "123, GPU-0, 4096\n123, GPU-1, 3072\n", ""),
+            subprocess.CompletedProcess([], 0, "0, GPU-0\n1, GPU-1\n", ""),
+            subprocess.CompletedProcess([], 0, "PID COMMAND\n123 ollama runner\n", ""),
         ]
         with patch("requests.get", return_value=api), patch("subprocess.run", side_effect=completed):
             result = sk.verify_ollama_gpu_allocation()
