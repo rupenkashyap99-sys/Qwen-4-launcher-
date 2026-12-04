@@ -482,16 +482,18 @@ def verify_model_config(model_path: Path, model_id: str, max_model_len: int,
     if native_context and max_model_len > native_context:
         raise RuntimeError(f"Requested {max_model_len} tokens exceeds native context {native_context}.")
     declared = config.get("quantization_config", {}).get("quant_method")
-    if quantization and declared and declared != quantization:
+    if quantization and declared != quantization:
         raise RuntimeError(f"Checkpoint declares {declared} quantization, not {quantization}.")
     if not any((model_path / name).is_file() for name in ("tokenizer.json", "tokenizer.model")):
         raise RuntimeError("Checkpoint tokenizer files are missing.")
     weight_files = list(model_path.glob("*.safetensors"))
     if not weight_files or sum(path.stat().st_size for path in weight_files) < 1024**3:
         raise RuntimeError("Checkpoint safetensors are missing or unexpectedly small; refusing incomplete model launch.")
+    weight_files = list(model_path.glob("*.safetensors"))
+    weight_bytes = sum(path.stat().st_size for path in weight_files)
     return {"model_id": model_id, "architecture": config["architectures"][0],
             "model_type": config["model_type"], "native_context": native_context,
-            "quantization": declared or "none"}
+            "quantization": declared or "none", "weight_size_gb": round(weight_bytes / (1024**3), 2)}
 
 
 def download_model(model_id: str, model_cache_dir: Path, revision: str = "main") -> Path:
@@ -523,7 +525,7 @@ def validate_tensor_parallel(tensor_parallel_size: int, auto_tensor_parallel: bo
                for g in selected):
             return False
         required = (model_size_gb * 1024 / tp) / gpu_memory_utilization * 1.10
-        return all(g["memory_total_mib"] >= required for g in selected)
+        return all(g.get("memory_free_mib", g["memory_total_mib"]) >= required for g in selected)
     if auto_tensor_parallel:
         choices = [tp for tp in (1, 2, 4, 8) if tp <= len(inventory) and fits(tp)]
         if not choices:
@@ -549,7 +551,7 @@ def run_plan(model_id: str, model_path: Path, max_model_len: int,
     if max_num_seqs < 1:
         raise ValueError("MAX_NUM_SEQS must be >= 1.")
     info = verify_model_config(model_path, model_id, max_model_len, quantization)
-    tp, gpu_ids = validate_tensor_parallel(tensor_parallel_size, auto_tensor_parallel, gpu_memory_utilization)
+    tp, gpu_ids = validate_tensor_parallel(tensor_parallel_size, auto_tensor_parallel, gpu_memory_utilization, info["weight_size_gb"])
     return json.dumps({"engine": "vLLM", "version_requirement": ">=0.19.0", **info,
                        "tensor_parallel_size": tp, "gpu_ids": gpu_ids, "max_model_len": max_model_len,
                        "gpu_memory_utilization": gpu_memory_utilization, "max_num_seqs": max_num_seqs,
@@ -580,8 +582,8 @@ def launch_vllm(model_id: str, model_path: Path, max_model_len: int,
                 gpu_memory_utilization: float, max_num_seqs: int,
                 quantization: str, api_port: int, api_key: str) -> str:
     global _VLLM_PROCESS
-    tp, gpu_ids = validate_tensor_parallel(tensor_parallel_size, auto_tensor_parallel, gpu_memory_utilization)
-    verify_model_config(model_path, model_id, max_model_len, quantization)
+    info = verify_model_config(model_path, model_id, max_model_len, quantization)
+    tp, gpu_ids = validate_tensor_parallel(tensor_parallel_size, auto_tensor_parallel, gpu_memory_utilization, info["weight_size_gb"])
     command = ["vllm", "serve", str(model_path), "--served-model-name", model_id, "--host", "0.0.0.0", "--port", str(api_port),
                "--api-key", api_key, "--tensor-parallel-size", str(tp), "--max-model-len", str(max_model_len),
                "--gpu-memory-utilization", str(gpu_memory_utilization), "--max-num-seqs", str(max_num_seqs),
