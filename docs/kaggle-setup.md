@@ -23,7 +23,7 @@ The FP8 checkpoint is approximately 37.5 GB before vLLM runtime and KV-cache mem
 - If manual TP=2/4/8 cannot fit or the GPU count is insufficient, the helper stops with an error.
 - The helper does not silently downgrade TP, switch quantization or substitute a different model.
 
-vLLM can use FP8 checkpoints as weight-only W8A16 on supported Turing/Ampere hardware, while native FP8 compute is available on newer architectures. Kernel availability still depends on the exact vLLM/CUDA build. Two 16-GB T4 GPUs do not provide enough aggregate VRAM for the 37.5-GB checkpoint plus runtime overhead.
+The current vLLM matrix lists Marlin FP8 on Turing and newer, while FP8 W8A8 is listed for Ada/Hopper-class GPUs. If the activation scheme is unsupported, vLLM can fall back to weight-only W8A16 and logs a warning. That fallback is not the same as native FP8 W8A8. Kernel availability still depends on the exact vLLM/CUDA build. Two 16-GB T4 GPUs do not provide enough aggregate VRAM for the 37.5-GB checkpoint plus runtime overhead.
 
 ## Returning sessions: restore caches
 
