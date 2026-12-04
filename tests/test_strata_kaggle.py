@@ -98,10 +98,15 @@ class OllamaKaggleTests(unittest.TestCase):
         tags.json.return_value = {"models": [{"name": sk.OLLAMA_SOURCE_MODEL, "digest": "sha256:abc", "size": 23_000_000_000}]}
         show = MagicMock()
         show.raise_for_status.return_value = None
-        show.json.return_value = {"details": {"family": "qwen35moe", "quantization_level": "Q4_K_M"}}
+        show.json.return_value = {"details": {"family": "qwen35moe", "quantization_level": "Q4_K_M", "format": "gguf"},
+                                  "model_info": {"general.architecture": "qwen35moe", "tokenizer.ggml.model": "gpt2"},
+                                  "template": "{{ .Prompt }}"}
         with patch("requests.get", return_value=tags), patch("requests.post", return_value=show):
             result = sk.verify_ollama_model()
         self.assertEqual(result["family"], "qwen35moe")
+        self.assertEqual(result["architecture"], "qwen35moe")
+        self.assertEqual(result["format"], "gguf")
+        self.assertEqual(result["tokenizer_metadata_keys"], 1)
         self.assertEqual(result["quantization"], "Q4_K_M")
 
     def test_model_verification_rejects_wrong_quantization(self):
@@ -109,19 +114,33 @@ class OllamaKaggleTests(unittest.TestCase):
         tags.json.return_value = {"models": [{"name": sk.OLLAMA_SOURCE_MODEL}]}
         show = MagicMock()
         show.raise_for_status.return_value = None
-        show.json.return_value = {"details": {"family": "qwen35moe", "quantization_level": "Q8_0"}}
+        show.json.return_value = {"details": {"family": "qwen35moe", "quantization_level": "Q8_0", "format": "gguf"},
+                                  "model_info": {"general.architecture": "qwen35moe", "tokenizer.ggml.model": "gpt2"},
+                                  "template": "{{ .Prompt }}"}
         with patch("requests.get", return_value=tags), patch("requests.post", return_value=show):
             with self.assertRaisesRegex(RuntimeError, "Expected Q4_K_M"):
                 sk.verify_ollama_model()
 
-    def test_pull_model_refuses_unknown_or_wrong_checkpoint_metadata(self):
+
+    def test_model_verification_rejects_missing_tokenizer_metadata(self):
+        tags = MagicMock()
+        tags.raise_for_status.return_value = None
+        tags.json.return_value = {"models": [{"name": sk.OLLAMA_SOURCE_MODEL, "size": 23_000_000_000}]}
         show = MagicMock()
         show.raise_for_status.return_value = None
-        show.json.return_value = {"details": {"family": "qwen35moe", "quantization_level": "Q4_K_M"}}
-        with patch.object(sk, "run_streaming"), patch("requests.post", return_value=show):
+        show.json.return_value = {"details": {"family": "qwen35moe", "quantization_level": "Q4_K_M", "format": "gguf"},
+                                 "model_info": {"general.architecture": "qwen35moe"}, "template": ""}
+        with patch("requests.get", return_value=tags), patch("requests.post", return_value=show):
+            with self.assertRaisesRegex(RuntimeError, "tokenizer metadata or Ollama chat template"):
+                sk.verify_ollama_model()
+
+    def test_pull_model_refuses_unknown_or_wrong_checkpoint_metadata(self):
+        with patch.object(sk, "run_streaming"), patch.object(sk, "verify_ollama_model",
+                return_value={"quantization": "Q4_K_M", "format": "gguf"}):
             with tempfile.TemporaryDirectory() as tmp:
                 result = sk.pull_ollama_model(sk.OLLAMA_SOURCE_MODEL, Path(tmp))
         self.assertEqual(result["quantization"], "Q4_K_M")
+        self.assertEqual(result["format"], "gguf")
 
     def test_create_model_writes_a_real_64k_modelfile(self):
         with tempfile.TemporaryDirectory() as tmp:
