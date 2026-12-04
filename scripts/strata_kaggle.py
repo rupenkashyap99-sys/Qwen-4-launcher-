@@ -777,7 +777,7 @@ def read_vllm_metrics(api_port: int = 8000) -> dict[str, Any]:
     for line in response.text.splitlines():
         if not line or line.startswith("#"):
             continue
-        match = re.match(r"([^ {]+)(?:\\{[^}]*\\})?\\s+([-+0-9.eE]+)", line)
+        match = re.match(r"([^ {]+)(?:\{[^}]*\})?\s+([-+0-9.eE]+)", line)
         if not match:
             continue
         name, raw = match.groups()
