@@ -147,6 +147,16 @@ class VllmKaggleTests(unittest.TestCase):
         self.assertEqual(provider["options"]["apiKey"], "{env:VLLM_API_KEY}")
         self.assertEqual(provider["models"]["Qwen/model"]["limit"]["context"], 65536)
 
+
+    def test_local_api_auth_gate_requires_401_and_authenticated_model(self):
+        unauth = MagicMock(status_code=401)
+        auth = MagicMock(ok=True, status_code=200)
+        auth.json.return_value = {"data": [{"id": "org/model"}]}
+        with patch("requests.get", side_effect=[unauth, auth]), patch.object(sk, "_read_key", return_value="secret"):
+            result = sk.verify_local_api_auth(8000, "org/model")
+        self.assertEqual(result["unauthenticated_status"], 401)
+        self.assertEqual(result["models"], ["org/model"])
+
     def test_cloudflare_url_detection(self):
         self.assertEqual(sk._extract_tunnel_url("ready https://abc-123.trycloudflare.com"),
                          "https://abc-123.trycloudflare.com")
