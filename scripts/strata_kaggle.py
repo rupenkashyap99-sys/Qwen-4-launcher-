@@ -524,7 +524,7 @@ def validate_tensor_parallel(tensor_parallel_size: int, auto_tensor_parallel: bo
         if any(not g.get("compute_capability") or tuple(map(int, g["compute_capability"].split("."))) < (7, 5)
                for g in selected):
             return False
-        required = (model_size_gb * 1024 / tp) / gpu_memory_utilization * 1.10
+        required = (model_size_gb * 1024 / tp) / gpu_memory_utilization * 1.20
         return all(g.get("memory_free_mib", g["memory_total_mib"]) >= required for g in selected)
     if auto_tensor_parallel:
         choices = [tp for tp in (1, 2, 4, 8) if tp <= len(inventory) and fits(tp)]
