@@ -12,8 +12,8 @@ Qwen's model guidance recommends vLLM 0.19.0 or newer. The notebook uses uv's CU
 
 The official FP8 checkpoint is about 37.5 GB before runtime and KV-cache overhead. The helper checks per-GPU VRAM and compute capability before launch.
 
-- Turing (SM 7.5) and Ampere (SM 8.0/8.6) can use supported FP8 weight-only W8A16 kernels.
-- Ada/Hopper/Blackwell-class devices can use native FP8 compute where supported by the vLLM build.
+- The current vLLM matrix lists Marlin FP8 on Turing (SM 7.5) and newer.
+- FP8 W8A8 is listed for Ada (SM 8.9) and Hopper (SM 9.0); if the activation scheme is unsupported, vLLM can fall back to weight-only W8A16 and logs a warning.
 - Two 16-GB T4 GPUs are insufficient for the checkpoint plus runtime headroom.
 - If automatic TP cannot find a compatible size among 1/2/4/8, the helper stops.
 - If manual TP fails, it stops at that exact size. It never falls back to TP=1.
