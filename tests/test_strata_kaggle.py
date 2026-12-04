@@ -191,6 +191,18 @@ class VllmKaggleTests(unittest.TestCase):
         self.assertEqual(result["unauthenticated_status"], 401)
         self.assertEqual(result["models"], ["org/model"])
 
+    def test_cloudflared_system_binary_is_copied_to_launcher_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "system-cloudflared"
+            target = root / "local" / "cloudflared"
+            source.write_bytes(b"cloudflared-binary")
+            with patch.object(sk, "CLOUDFLARED_BIN", target), \
+                 patch.object(sk.shutil, "which", return_value=str(source)):
+                sk.install_cloudflared_if_missing()
+            self.assertEqual(target.read_bytes(), source.read_bytes())
+            self.assertTrue(target.stat().st_mode & 0o111)
+
     def test_cloudflare_url_detection(self):
         self.assertEqual(sk._extract_tunnel_url("ready https://abc-123.trycloudflare.com"),
                          "https://abc-123.trycloudflare.com")
