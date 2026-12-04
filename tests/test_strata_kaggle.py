@@ -37,7 +37,7 @@ class VllmKaggleTests(unittest.TestCase):
         self.assertIn("opencode models vllm-kaggle", cells["printconfig"])
         self.assertIn("opencode run --model vllm-kaggle/", cells["printconfig"])
         self.assertIn("PASS only after this desktop command succeeds", cells["opencode"])
-        self.assertIn("Qwen/Qwen3.6-35B-A3B-FP8", cells["printconfig"])
+        self.assertIn("Qwen/Qwen3.6-35B-A3B-FP8", cells["config"])
 
     def test_all_notebook_code_cells_are_valid_python(self):
         notebook_path = Path(__file__).resolve().parents[1] / "notebooks" / "Strata_Kaggle_Launcher.ipynb"
