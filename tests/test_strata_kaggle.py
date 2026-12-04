@@ -342,5 +342,50 @@ class VllmKaggleTests(unittest.TestCase):
                 sk.verify_tensor_parallel_participation([0, 1])
 
 
+    def test_dashboard_routes_are_allowlisted_but_metrics_remain_private(self):
+        for path in ("/", "/dashboard", "/dashboard/login", "/dashboard/status",
+                     "/dashboard/chat", "/health", "/v1/models"):
+            self.assertTrue(sk._public_path_allowed(path), path)
+        for path in ("/metrics", "/docs", "/openapi.json", "/invocations",
+                     "/dashboard/unknown", "/v1/../metrics"):
+            self.assertFalse(sk._public_path_allowed(path), path)
+
+    def test_dashboard_requires_api_key_and_issues_expiring_session(self):
+        with patch.object(sk, "_read_key", return_value="correct-api-key"):
+            self.assertIsNone(sk._dashboard_login("wrong-api-key"))
+            token = sk._dashboard_login("correct-api-key")
+            self.assertIsNotNone(token)
+            self.assertTrue(sk._dashboard_session_valid(token))
+            sk._DASHBOARD_SESSIONS[token] = 0
+            self.assertFalse(sk._dashboard_session_valid(token))
+            self.assertNotIn(token, sk._DASHBOARD_SESSIONS)
+
+    def test_dashboard_html_contains_locked_login_and_chat_ui(self):
+        self.assertIn("type=\"password\"", sk._DASHBOARD_HTML)
+        self.assertIn("/dashboard/login", sk._DASHBOARD_HTML)
+        self.assertIn("Model chat", sk._DASHBOARD_HTML)
+        self.assertIn("/dashboard/status", sk._DASHBOARD_HTML)
+        self.assertIn("/dashboard/chat", sk._DASHBOARD_HTML)
+        self.assertNotIn("correct-api-key", sk._DASHBOARD_HTML)
+
+    def test_dashboard_chat_keeps_api_key_server_side_and_supports_history(self):
+        models = MagicMock(ok=True)
+        models.json.return_value = {"data": [{"id": "org/model"}]}
+        completion = MagicMock(ok=True)
+        completion.json.return_value = {"choices": [{"message": {"content": "Hello from Qwen"}}]}
+        with patch("requests.get", return_value=models), \\
+             patch("requests.post", return_value=completion) as post, \\
+             patch.object(sk, "_read_key", return_value="private-api-key"):
+            answer = sk._dashboard_chat(
+                "Continue", history=[{"role": "user", "content": "Hi"},
+                                     {"role": "assistant", "content": "Hello"}]
+            )
+        self.assertEqual(answer, "Hello from Qwen")
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(payload["messages"][-1], {"role": "user", "content": "Continue"})
+        self.assertEqual(len(payload["messages"]), 3)
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer private-api-key")
+
+
 if __name__ == "__main__":
     unittest.main()
