@@ -721,6 +721,70 @@ def verify_public_endpoint(public_url: str, expected_model: str | None = None) -
     return {"model_id": model_id, "url": base, "unauthenticated_status": unauth.status_code,
             "authenticated_status": chat.status_code, "generated_response": str(answer)[:500]}
 
+
+def server_matches_configuration(model_id: str, model_path: Path, tensor_parallel_size: int,
+                                 api_port: int, api_key: str) -> bool:
+    """Return True only when a loaded, authenticated vLLM process matches model/TP/port."""
+    import requests
+    try:
+        if not requests.get(f"http://127.0.0.1:{api_port}/health", timeout=3).ok:
+            return False
+        models = requests.get(f"http://127.0.0.1:{api_port}/v1/models",
+                              headers={"Authorization": "Bearer " + api_key}, timeout=5)
+        ids = [x.get("id") for x in models.json().get("data", [])] if models.ok else []
+        if model_id not in ids:
+            return False
+        ps = subprocess.run(["ps", "-eo", "args"], text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=5, check=False)
+        expected = f"--tensor-parallel-size {tensor_parallel_size}"
+        return any("vllm serve" in line and str(model_path) in line and expected in line
+                   and f"--port {api_port}" in line for line in ps.stdout.splitlines())
+    except Exception:
+        return False
+
+
+def verify_tensor_parallel_participation(gpu_ids: list[int], minimum_memory_mib: int = 1024) -> dict[str, Any]:
+    """Confirm each selected GPU has a model allocation after an authenticated generation."""
+    inventory = {gpu["index"]: gpu for gpu in _gpu_inventory()}
+    missing = [index for index in gpu_ids if index not in inventory]
+    if missing:
+        raise RuntimeError("Selected GPU(s) disappeared after launch: " + str(missing))
+    underused = [index for index in gpu_ids if inventory[index]["memory_used_mib"] < minimum_memory_mib]
+    if underused:
+        raise RuntimeError("Tensor-parallel participation could not be confirmed on GPU(s): " + str(underused))
+    result = {str(index): {"name": inventory[index]["name"],
+                           "memory_used_mib": inventory[index]["memory_used_mib"],
+                           "utilization_percent": inventory[index]["utilization_percent"]}
+              for index in gpu_ids}
+    log("Tensor-parallel GPU allocations verified: " + json.dumps(result))
+    return result
+
+
+def read_vllm_metrics(api_port: int = 8000) -> dict[str, Any]:
+    """Read actual Prometheus metrics; unavailable metrics are omitted, not fabricated as zero."""
+    import requests
+    response = requests.get(f"http://127.0.0.1:{api_port}/metrics",
+                            headers={"Authorization": "Bearer " + _read_key()}, timeout=10)
+    if not response.ok:
+        raise RuntimeError("vLLM /metrics returned HTTP " + str(response.status_code))
+    wanted = ("prompt_tokens_total", "generation_tokens_total", "request_success_total",
+              "time_to_first_token_seconds_sum", "time_per_output_token_seconds_sum",
+              "kv_cache_usage_perc", "num_requests_running", "num_requests_waiting")
+    metrics: dict[str, Any] = {}
+    for line in response.text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        match = re.match(r"([^ {]+)(?:\\{[^}]*\\})?\\s+([-+0-9.eE]+)", line)
+        if not match:
+            continue
+        name, raw = match.groups()
+        if any(name.endswith(suffix) for suffix in wanted):
+            try:
+                metrics[name] = float(raw)
+            except ValueError:
+                pass
+    return {"available": bool(metrics), "metrics": metrics, "source": "/metrics"}
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
