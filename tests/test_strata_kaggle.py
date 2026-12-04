@@ -111,7 +111,7 @@ class OllamaKaggleTests(unittest.TestCase):
     def test_ollama_gateway_is_not_bound_to_public_interface(self):
         source = (ROOT / "scripts" / "strata_kaggle.py").read_text(encoding="utf-8")
         self.assertIn('ThreadingHTTPServer(("127.0.0.1",int(gateway_port))', source)
-        self.assertIn('"127.0.0.1:{OLLAMA_PORT}"', source)
+        self.assertIn('f"http://{OLLAMA_HOST}:{ollama_port}{self.path}"', source)
         self.assertIn('"--protocol","http2"', source)
         self.assertIn('"--edge-ip-version","4"', source)
 
