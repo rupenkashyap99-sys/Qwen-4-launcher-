@@ -404,7 +404,7 @@ class OllamaKaggleTests(unittest.TestCase):
         source = SCRIPT.read_text(encoding="utf-8")
         self.assertIn("text/event-stream; charset=utf-8", source)
         self.assertIn("on_token=lambda token_piece", source)
-        self.assertIn("buffer.split('\n\n')", source)
+        self.assertIn("buffer.split('\\n\\n')", source)
         self.assertIn("pending.textContent=answer", source)
 
     def test_launch_warms_verified_64k_model_before_gateway(self):
