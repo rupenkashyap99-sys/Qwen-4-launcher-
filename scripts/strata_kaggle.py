@@ -1588,7 +1588,8 @@ def ollama_gpu_preflight(model_size_gb: float = 23.0) -> dict[str, Any]:
     if len(inventory) < 2:
         raise RuntimeError("Dual-GPU request requires at least two visible NVIDIA GPUs.")
     if not all("T4" in gpu["name"] for gpu in inventory[:2]):
-        log("GPU inventory is not exactly dual T4; continuing only with actual runtime verification.")
+        raise RuntimeError("This configuration targets dual NVIDIA T4 GPUs; detected first devices: "
+                           + str([gpu["name"] for gpu in inventory[:2]]))
     if any(gpu.get("memory_total_mib", 0) < 14000 for gpu in inventory[:2]):
         raise RuntimeError("Each selected GPU must expose approximately 14 GiB or more VRAM.")
     free = [gpu.get("memory_free_mib", gpu["memory_total_mib"]) for gpu in inventory[:2]]
@@ -1744,13 +1745,15 @@ def ollama_openai_gateway(ollama_port: int = OLLAMA_PORT, gateway_port: int = 80
                     else:self._json(405,{"error":"Method not allowed."})
                 except Exception as exc:self._json(502,{"error":redact(str(exc))[:600]})
                 return
-            if not path.startswith("/v1/") or path not in {"/v1/models","/v1/chat/completions","/v1/completions","/v1/embeddings"}:
+            if not path.startswith("/v1/"):
                 self.send_error(404);return
             auth=self.headers.get("Authorization","")
             expected=_read_key()
             supplied=auth[7:] if auth.startswith("Bearer ") else ""
             if not supplied or not secrets.compare_digest(supplied,expected):
                 self._json(401,{"error":{"message":"Unauthorized","type":"authentication_error"}});return
+            if path not in {"/v1/models","/v1/chat/completions","/v1/completions","/v1/embeddings"}:
+                self.send_error(404);return
             headers={k:v for k,v in self.headers.items() if k.lower() not in {"host","authorization","connection","content-length","transfer-encoding"}}
             headers["Accept-Encoding"]="identity"
             try:
