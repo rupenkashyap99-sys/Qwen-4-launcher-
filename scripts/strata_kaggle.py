@@ -680,8 +680,9 @@ def launch_vllm(model_id: str, model_path: Path, max_model_len: int,
     command = ["vllm", "serve", str(model_path), "--served-model-name", model_id, "--host", "127.0.0.1", "--port", str(api_port),
                "--tensor-parallel-size", str(tp), "--max-model-len", str(max_model_len),
                "--gpu-memory-utilization", str(gpu_memory_utilization), "--max-num-seqs", str(max_num_seqs),
-               "--quantization", quantization, "--reasoning-parser", "qwen3", "--enable-auto-tool-choice",
-               "--tool-call-parser", "qwen3_coder", "--language-model-only", "--disable-log-requests"]
+               "--dtype", "half", "--enforce-eager", "--quantization", quantization,
+               "--reasoning-parser", "qwen3", "--enable-auto-tool-choice",
+               "--tool-call-parser", "qwen3_coder", "--disable-log-requests"]
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, gpu_ids))
     # vLLM reads VLLM_API_KEY directly; never place the secret in process arguments.
