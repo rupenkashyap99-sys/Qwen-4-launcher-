@@ -203,14 +203,39 @@ class VllmKaggleTests(unittest.TestCase):
                 self.assertIn("--tensor-parallel-size", command)
                 self.assertEqual(command[command.index("--tensor-parallel-size") + 1], "2")
 
-    def test_opencode_provider_configuration(self):
-        value = sk.opencode_config_snippet("https://sample.trycloudflare.com", "Qwen/model")
+    def test_opencode_provider_configuration_uses_current_schema_and_model_alias(self):
+        value = sk.opencode_config_snippet("https://sample.trycloudflare.com", "Qwen/Qwen3.6-35B-A3B-FP8")
         parsed = json.loads(value)
-        provider = parsed["provider"]["vllm-kaggle"]
-        self.assertEqual(provider["npm"], "@ai-sdk/openai-compatible")
-        self.assertEqual(provider["options"]["baseURL"], "https://sample.trycloudflare.com/v1")
-        self.assertEqual(provider["options"]["apiKey"], "{env:VLLM_API_KEY}")
-        self.assertEqual(provider["models"]["Qwen/model"]["limit"]["context"], 65536)
+        provider = parsed["providers"]["vllm-kaggle"]
+        self.assertEqual(provider["package"], "@opencode/ai/providers/openai-compatible")
+        self.assertEqual(provider["settings"]["baseURL"], "https://sample.trycloudflare.com/v1")
+        self.assertEqual(provider["settings"]["apiKey"], "{env:VLLM_API_KEY}")
+        self.assertEqual(parsed["model"], "vllm-kaggle/qwen3-6-35b-a3b-fp8")
+        model = provider["models"]["qwen3-6-35b-a3b-fp8"]
+        self.assertEqual(model["modelID"], "Qwen/Qwen3.6-35B-A3B-FP8")
+        self.assertEqual(model["limit"]["context"], 65536)
+        self.assertTrue(model["capabilities"]["tools"])
+
+    def test_gpu_auto_selection_skips_first_device_when_later_gpu_has_more_vram(self):
+        inventory = [
+            {"index": 0, "name": "small GPU", "memory_total_mib": 16384, "memory_free_mib": 15000, "compute_capability": "8.0"},
+            {"index": 1, "name": "large GPU", "memory_total_mib": 81920, "memory_free_mib": 76000, "compute_capability": "8.0"},
+        ]
+        with patch.object(sk, "_gpu_inventory", return_value=inventory):
+            tp, gpu_ids = sk.validate_tensor_parallel(1, True, 0.90, 37.5)
+        self.assertEqual(tp, 1)
+        self.assertEqual(gpu_ids, [1])
+
+    def test_manual_tensor_parallel_can_select_non_contiguous_compatible_gpus(self):
+        inventory = [
+            {"index": 0, "name": "GPU0", "memory_total_mib": 49152, "memory_free_mib": 40000, "compute_capability": "8.0"},
+            {"index": 1, "name": "GPU1", "memory_total_mib": 16384, "memory_free_mib": 12000, "compute_capability": "8.0"},
+            {"index": 2, "name": "GPU2", "memory_total_mib": 49152, "memory_free_mib": 40000, "compute_capability": "8.0"},
+        ]
+        with patch.object(sk, "_gpu_inventory", return_value=inventory):
+            tp, gpu_ids = sk.validate_tensor_parallel(2, False, 0.90, 37.5)
+        self.assertEqual(tp, 2)
+        self.assertEqual(gpu_ids, [0, 2])
 
 
     def test_local_api_auth_gate_requires_401_and_authenticated_model(self):
