@@ -30,6 +30,15 @@ class VllmKaggleTests(unittest.TestCase):
             "markdown", "markdown", "code"
         ])
 
+    def test_notebook_contains_explicit_opencode_desktop_smoke_test(self):
+        notebook_path = Path(__file__).resolve().parents[1] / "notebooks" / "Strata_Kaggle_Launcher.ipynb"
+        notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
+        cells = {cell.get("id"): "".join(cell.get("source", [])) for cell in notebook["cells"]}
+        self.assertIn("opencode models vllm-kaggle", cells["printconfig"])
+        self.assertIn("opencode run --model vllm-kaggle/", cells["printconfig"])
+        self.assertIn("PASS only after this desktop command succeeds", cells["opencode"])
+        self.assertIn("Qwen/Qwen3.6-35B-A3B-FP8", cells["printconfig"])
+
     def test_notebook_clones_correct_repository(self):
         notebook_path = Path(__file__).resolve().parents[1] / "notebooks" / "Strata_Kaggle_Launcher.ipynb"
         notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
