@@ -601,7 +601,14 @@ def launch_vllm(model_id: str, model_path: Path, max_model_len: int,
 
 def install_cloudflared_if_missing() -> None:
     os.environ["PATH"] = str(CLOUDFLARED_BIN.parent) + ":" + os.environ.get("PATH", "")
-    if shutil.which("cloudflared"):
+    discovered = shutil.which("cloudflared")
+    if discovered:
+        discovered_path = Path(discovered)
+        if discovered_path.resolve() != CLOUDFLARED_BIN.resolve():
+            CLOUDFLARED_BIN.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(discovered_path, CLOUDFLARED_BIN)
+            CLOUDFLARED_BIN.chmod(0o755)
+            log("Copied the discovered cloudflared binary to the configured launcher path.")
         return
     machine = platform.machine().lower()
     asset = {"x86_64": "cloudflared-linux-amd64", "amd64": "cloudflared-linux-amd64",
