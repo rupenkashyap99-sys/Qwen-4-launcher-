@@ -119,7 +119,7 @@ class OllamaKaggleTests(unittest.TestCase):
 
     def test_ollama_installer_reports_missing_package_manager(self):
         with patch.object(sk.shutil, "which", side_effect=["", "", None]):
-            with self.assertRaisesRegex(RuntimeError, "zstd and apt-get are unavailable"):
+            with self.assertRaisesRegex(RuntimeError, "zstd is missing and apt-get is unavailable"):
                 sk.install_ollama_if_missing()
 
     def test_ollama_installer_does_not_reinstall_existing_binary(self):
