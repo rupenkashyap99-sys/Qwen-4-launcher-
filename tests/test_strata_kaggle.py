@@ -34,8 +34,9 @@ class VllmKaggleTests(unittest.TestCase):
         notebook_path = Path(__file__).resolve().parents[1] / "notebooks" / "Strata_Kaggle_Launcher.ipynb"
         notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
         cells = {cell.get("id"): "".join(cell.get("source", [])) for cell in notebook["cells"]}
-        self.assertIn("opencode models vllm-kaggle", cells["printconfig"])
-        self.assertIn("opencode run --model vllm-kaggle/", cells["printconfig"])
+        self.assertIn("opencode models", cells["printconfig"])
+        self.assertIn("vllm-kaggle/qwen3-6-35b-a3b-fp8", cells["printconfig"])
+        self.assertIn("opencode run --model vllm-kaggle/qwen3-6-35b-a3b-fp8", cells["printconfig"])
         self.assertIn("PASS only after this desktop command succeeds", cells["opencode"])
         self.assertIn("Qwen/Qwen3.6-35B-A3B-FP8", cells["config"])
 
