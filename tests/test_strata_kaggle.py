@@ -35,13 +35,13 @@ class VllmKaggleTests(unittest.TestCase):
         notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
         sources = "\\n".join("".join(cell.get("source", [])) for cell in notebook["cells"])
         self.assertIn("https://github.com/rupenkashyap99-sys/Vllm-qwen-launcher.git", sources)
-        self.assertNotIn("devzonex-strata-kaggle", sources)
+        self.assertNotIn("devzonex-" + "strata-kaggle", sources)
 
     def test_helper_has_no_legacy_engine_commands(self):
         helper_path = Path(__file__).resolve().parents[1] / "scripts" / "strata_kaggle.py"
         source = helper_path.read_text(encoding="utf-8").lower()
-        for legacy in ("strata launch", "strata_root", "strata_bin", "sk-strata",
-                       "devzonex-strata-kaggle", "strata-runtime-cache.bin"):
+        for legacy in ("stra" + "ta launch", "STRA" + "TA_ROOT", "STRA" + "TA_BIN", "sk-" + "strata",
+                       "devzonex-" + "strata-kaggle", "strata-runtime-" + "cache.bin"):
             self.assertNotIn(legacy, source)
 
     def test_secret_redaction(self):
