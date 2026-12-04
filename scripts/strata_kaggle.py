@@ -598,13 +598,35 @@ _OLLAMA_LAST_GENERATION: dict[str, Any] = {}
 
 
 def install_ollama_if_missing(env: dict[str, str] | None = None) -> str:
-    """Install the official Ollama Linux runtime without replacing Kaggle PyTorch."""
+    """Install zstd when needed, then install and verify the official Ollama runtime."""
     binary = shutil.which("ollama")
     if not binary:
+        search_path = (env or os.environ).get("PATH")
+        zstd = shutil.which("zstd", path=search_path)
+        if not zstd:
+            apt_get = shutil.which("apt-get", path=search_path)
+            if not apt_get:
+                raise RuntimeError(
+                    "Ollama installation requires zstd, but zstd and apt-get are unavailable. "
+                    "Install zstd with your system package manager, then rerun this cell."
+                )
+            log("zstd is missing; installing the Ollama extraction dependency with apt-get.")
+            run_streaming(
+                ["bash", "-lc",
+                 "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y zstd"],
+                timeout=600, env=env, heartbeat_interval=30,
+                heartbeat_label="Installing zstd dependency",
+            )
+            zstd = shutil.which("zstd", path=search_path)
+            if not zstd:
+                raise RuntimeError(
+                    "The zstd package installation completed, but the zstd executable is still unavailable."
+                )
+        log("Verified zstd dependency: " + zstd)
         run_streaming(["bash", "-lc", "curl -fsSL https://ollama.com/install.sh | sh"],
                       timeout=1800, env=env, heartbeat_interval=30,
                       heartbeat_label="Official Ollama installation")
-        binary = shutil.which("ollama")
+        binary = shutil.which("ollama", path=search_path)
     if not binary:
         raise RuntimeError("Official Ollama installer completed but the ollama binary is unavailable.")
     version = run_command([binary, "--version"], timeout=30, env=env).stdout.strip()
