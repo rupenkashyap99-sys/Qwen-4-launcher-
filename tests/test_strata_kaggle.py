@@ -203,6 +203,7 @@ class VllmKaggleTests(unittest.TestCase):
                 self.assertEqual(command[command.index("--served-model-name") + 1], "org/model")
                 self.assertIn("--tensor-parallel-size", command)
                 self.assertEqual(command[command.index("--tensor-parallel-size") + 1], "2")
+                self.assertEqual(sk.last_selected_gpu_ids(), [0, 1])
 
     def test_opencode_provider_configuration_uses_current_schema_and_model_alias(self):
         value = sk.opencode_config_snippet("https://sample.trycloudflare.com", "Qwen/Qwen3.6-35B-A3B-FP8")
