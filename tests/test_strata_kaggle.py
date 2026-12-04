@@ -67,6 +67,47 @@ class OllamaKaggleTests(unittest.TestCase):
         for obsolete in ("vllm", "huggingface", "safetensors", "tensor_parallel"):
             self.assertNotIn(obsolete, source.lower())
 
+    def test_ollama_installer_installs_zstd_before_official_installer(self):
+        which = ["", "", "/usr/bin/apt-get", "/usr/bin/zstd", "/usr/local/bin/ollama"]
+        version = MagicMock()
+        version.stdout = "ollama version 0.14.0"
+        with patch.object(sk.shutil, "which", side_effect=which) as find_binary, \
+             patch.object(sk, "run_streaming") as stream, \
+             patch.object(sk, "run_command", return_value=version):
+            result = sk.install_ollama_if_missing({"PATH": "/usr/bin:/usr/local/bin"})
+        self.assertEqual(result, "ollama version 0.14.0")
+        self.assertEqual(stream.call_count, 2)
+        self.assertIn("apt-get install -y zstd", stream.call_args_list[0].args[0][2])
+        self.assertIn("https://ollama.com/install.sh", stream.call_args_list[1].args[0][2])
+        self.assertEqual(find_binary.call_count, 5)
+
+    def test_ollama_installer_skips_apt_when_zstd_is_already_available(self):
+        version = MagicMock()
+        version.stdout = "ollama version 0.14.0"
+        with patch.object(sk.shutil, "which", side_effect=["", "/usr/bin/zstd", "/usr/local/bin/ollama"]), \
+             patch.object(sk, "run_streaming") as stream, \
+             patch.object(sk, "run_command", return_value=version):
+            result = sk.install_ollama_if_missing()
+        self.assertEqual(result, "ollama version 0.14.0")
+        stream.assert_called_once()
+        self.assertIn("https://ollama.com/install.sh", stream.call_args.args[0][2])
+
+    def test_ollama_installer_reports_missing_package_manager(self):
+        with patch.object(sk.shutil, "which", side_effect=["", "", None]):
+            with self.assertRaisesRegex(RuntimeError, "zstd and apt-get are unavailable"):
+                sk.install_ollama_if_missing()
+
+    def test_ollama_installer_does_not_reinstall_existing_binary(self):
+        version = MagicMock()
+        version.stdout = "ollama version 0.14.0"
+        with patch.object(sk.shutil, "which", return_value="/usr/bin/ollama") as find_binary, \
+             patch.object(sk, "run_streaming") as stream, \
+             patch.object(sk, "run_command", return_value=version):
+            result = sk.install_ollama_if_missing()
+        self.assertEqual(result, "ollama version 0.14.0")
+        find_binary.assert_called_once_with("ollama")
+        stream.assert_not_called()
+
     def test_required_ollama_helpers_are_present(self):
         for name in (
             "install_ollama_if_missing", "start_ollama_server", "stop_ollama_server",
