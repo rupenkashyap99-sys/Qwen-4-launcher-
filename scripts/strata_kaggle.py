@@ -331,13 +331,21 @@ def restore_runtime_cache(owner: str, slug: str) -> bool:
     return True
 
 def install_vllm_if_missing(env: dict[str, str] | None = None) -> str:
-    """Install the official vLLM release required by the Qwen3.6 model card."""
+    """Install and import-check vLLM against the active Kaggle PyTorch/CUDA/driver stack."""
     try:
         import torch
     except Exception as exc:
         raise RuntimeError("PyTorch is unavailable; select a Kaggle NVIDIA GPU runtime.") from exc
-    if not torch.cuda.is_available():
-        raise RuntimeError("CUDA is unavailable; enable a Kaggle NVIDIA GPU and restart.")
+    if not torch.cuda.is_available() or not torch.version.cuda:
+        raise RuntimeError("CUDA is unavailable in the active PyTorch build; enable a Kaggle NVIDIA GPU runtime.")
+    if not shutil.which("nvidia-smi"):
+        raise RuntimeError("nvidia-smi is unavailable; NVIDIA driver/runtime cannot be verified.")
+    driver = subprocess.run(
+        ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=False,
+    )
+    if driver.returncode or not (driver.stdout or "").strip():
+        raise RuntimeError("NVIDIA driver check failed: " + redact(driver.stderr or driver.stdout or "no driver details"))
     if not shutil.which("uv"):
         run_command([sys.executable, "-m", "pip", "install", "--quiet", "uv"], timeout=300, env=env)
     from packaging.version import Version
@@ -345,18 +353,23 @@ def install_vllm_if_missing(env: dict[str, str] | None = None) -> str:
         version = importlib.metadata.version("vllm")
     except importlib.metadata.PackageNotFoundError:
         version = ""
-    if version and Version(version) >= Version("0.19.0"):
-        log("Existing vLLM " + version + " meets the Qwen3.6 minimum.")
-        return version
-    run_streaming(["uv", "pip", "install", "--system", "--torch-backend=auto", "vllm>=0.19.0"],
-                  timeout=3600, env=env, heartbeat_interval=30, heartbeat_label="vLLM installation")
-    version = importlib.metadata.version("vllm")
+    if not version or Version(version) < Version("0.19.0"):
+        run_streaming(["uv", "pip", "install", "--system", "--torch-backend=auto", "vllm>=0.19.0"],
+                      timeout=3600, env=env, heartbeat_interval=30, heartbeat_label="vLLM installation")
+        version = importlib.metadata.version("vllm")
     if Version(version) < Version("0.19.0"):
         raise RuntimeError("Installed vLLM " + version + " is older than required 0.19.0.")
-    import torch
+    try:
+        import vllm
+    except Exception as exc:
+        raise RuntimeError(
+            "vLLM is installed but cannot import with this Kaggle PyTorch/CUDA/driver stack. "
+            "Inspect the original import error; do not replace PyTorch blindly."
+        ) from exc
     if not torch.cuda.is_available():
-        raise RuntimeError("vLLM install completed but CUDA is unavailable.")
-    log("Verified vLLM " + version + " / CUDA " + str(torch.version.cuda))
+        raise RuntimeError("vLLM import completed but CUDA is unavailable.")
+    log("Verified vLLM " + version + " / PyTorch " + str(torch.__version__)
+        + " / CUDA " + str(torch.version.cuda) + " / NVIDIA driver " + driver.stdout.strip().splitlines()[0])
     return version
 
 def _copy_verified(
@@ -463,10 +476,15 @@ def restore_model_cache(owner: str, slug: str, data_dir: Path, workers: int = 8,
     return True
 
 def _cached_model_path(data_dir: Path, family: str = "", variant: str = "") -> Path | None:
-    """Return a local HF model snapshot only when config and tokenizer metadata exist."""
-    if (data_dir / "config.json").is_file() and (data_dir / "tokenizer_config.json").is_file():
-        return data_dir
-    return None
+    """Return a complete HF snapshot, not just a directory with tokenizer metadata."""
+    if not (data_dir / "config.json").is_file() or not (data_dir / "tokenizer_config.json").is_file():
+        return None
+    if not any((data_dir / name).is_file() for name in ("tokenizer.json", "tokenizer.model")):
+        return None
+    weights = [path for path in data_dir.glob("*.safetensors") if path.is_file()]
+    if not weights or sum(path.stat().st_size for path in weights) < 1024**3:
+        return None
+    return data_dir
 
 def _model_source_args(data_dir: Path, family: str = "", variant: str = "") -> list[str]:
     cached = _cached_model_path(data_dir, family, variant)
@@ -492,7 +510,6 @@ def verify_model_config(model_path: Path, model_id: str, max_model_len: int,
     weight_files = list(model_path.glob("*.safetensors"))
     if not weight_files or sum(path.stat().st_size for path in weight_files) < 1024**3:
         raise RuntimeError("Checkpoint safetensors are missing or unexpectedly small; refusing incomplete model launch.")
-    weight_files = list(model_path.glob("*.safetensors"))
     weight_bytes = sum(path.stat().st_size for path in weight_files)
     return {"model_id": model_id, "architecture": config["architectures"][0],
             "model_type": config["model_type"], "native_context": native_context,
@@ -587,13 +604,16 @@ def launch_vllm(model_id: str, model_path: Path, max_model_len: int,
     global _VLLM_PROCESS
     info = verify_model_config(model_path, model_id, max_model_len, quantization)
     tp, gpu_ids = validate_tensor_parallel(tensor_parallel_size, auto_tensor_parallel, gpu_memory_utilization, info["weight_size_gb"])
-    command = ["vllm", "serve", str(model_path), "--served-model-name", model_id, "--host", "0.0.0.0", "--port", str(api_port),
-               "--api-key", api_key, "--tensor-parallel-size", str(tp), "--max-model-len", str(max_model_len),
+    if not 1 <= int(api_port) <= 65535:
+        raise ValueError("API_PORT must be between 1 and 65535.")
+    command = ["vllm", "serve", str(model_path), "--served-model-name", model_id, "--host", "127.0.0.1", "--port", str(api_port),
+               "--tensor-parallel-size", str(tp), "--max-model-len", str(max_model_len),
                "--gpu-memory-utilization", str(gpu_memory_utilization), "--max-num-seqs", str(max_num_seqs),
                "--quantization", quantization, "--reasoning-parser", "qwen3", "--enable-auto-tool-choice",
                "--tool-call-parser", "qwen3_coder", "--language-model-only", "--disable-log-requests"]
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, gpu_ids))
+    # vLLM reads VLLM_API_KEY directly; never place the secret in process arguments.
     env["VLLM_API_KEY"] = api_key
     VLLM_LOG.parent.mkdir(parents=True, exist_ok=True)
     with VLLM_LOG.open("w", encoding="utf-8") as log_file:
@@ -686,11 +706,105 @@ def _extract_tunnel_url(text: str) -> str | None:
     return match.group(0) if match else None
 
 
+
+def _public_path_allowed(path: str) -> bool:
+    """Only expose vLLM's authenticated OpenAI API routes and a non-sensitive health check."""
+    clean_path = path.split("?", 1)[0]
+    return clean_path == "/health" or clean_path == "/v1" or clean_path.startswith("/v1/")
+
+
+_PUBLIC_PROXY_SERVER = None
+_PUBLIC_PROXY_PORT = None
+
+
+def start_public_proxy(api_port: int = 8000, proxy_port: int | None = None) -> int:
+    """Expose only /v1/* and /health to Cloudflare; block auxiliary unauthenticated vLLM routes."""
+    global _PUBLIC_PROXY_SERVER, _PUBLIC_PROXY_PORT
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import requests
+
+    requested_port = int(proxy_port if proxy_port is not None else api_port + 1)
+    if _PUBLIC_PROXY_SERVER is not None:
+        if _PUBLIC_PROXY_PORT == requested_port:
+            return int(_PUBLIC_PROXY_PORT)
+        _PUBLIC_PROXY_SERVER.shutdown()
+        _PUBLIC_PROXY_SERVER.server_close()
+        _PUBLIC_PROXY_SERVER = None
+        _PUBLIC_PROXY_PORT = None
+
+    class PublicAPIProxy(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _forward(self) -> None:
+            from urllib.parse import urlsplit
+            path = urlsplit(self.path).path
+            if not _public_path_allowed(path):
+                self.send_error(404, "Endpoint not exposed by public API gateway")
+                return
+            body = None
+            if self.command in {"POST", "PUT", "PATCH"}:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                body = self.rfile.read(length) if length else None
+            headers = {
+                key: value for key, value in self.headers.items()
+                if key.lower() not in {"host", "connection", "content-length", "transfer-encoding", "upgrade"}
+            }
+            headers["Accept-Encoding"] = "identity"
+            upstream = None
+            try:
+                upstream = requests.request(
+                    self.command, "http://127.0.0.1:" + str(api_port) + self.path,
+                    headers=headers, data=body, stream=True, timeout=(10, None), allow_redirects=False,
+                )
+                self.send_response(upstream.status_code)
+                for key, value in upstream.headers.items():
+                    if key.lower() not in {"connection", "content-length", "transfer-encoding", "keep-alive", "upgrade"}:
+                        self.send_header(key, value)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                for chunk in upstream.iter_content(chunk_size=64 * 1024):
+                    if chunk:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except Exception as exc:
+                try:
+                    self.send_error(502, "Local vLLM upstream unavailable: " + str(exc)[:160])
+                except Exception:
+                    pass
+            finally:
+                if upstream is not None:
+                    upstream.close()
+
+        do_GET = _forward
+        do_POST = _forward
+        do_PUT = _forward
+        do_PATCH = _forward
+        do_DELETE = _forward
+        do_OPTIONS = _forward
+        do_HEAD = _forward
+
+    server = ThreadingHTTPServer(("127.0.0.1", requested_port), PublicAPIProxy)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, name="vllm-public-api-proxy", daemon=True).start()
+    _PUBLIC_PROXY_SERVER = server
+    _PUBLIC_PROXY_PORT = server.server_address[1]
+    log("Public API gateway listening on 127.0.0.1:" + str(_PUBLIC_PROXY_PORT)
+        + "; only /v1/* and /health are exposed.")
+    return int(_PUBLIC_PROXY_PORT)
+
+
 def start_quick_tunnel(existing_url: str | None = None, log_path: Path | None = None,
-                      api_port: int = 8000) -> str:
+                      api_port: int = 8000, proxy_port: int | None = None) -> str:
     import requests
     if not requests.get(f"http://127.0.0.1:{api_port}/health", timeout=8).ok:
         raise RuntimeError("Local vLLM health check failed; refusing to expose the server.")
+    gateway_port = start_public_proxy(api_port, proxy_port)
+    gateway_url = f"http://127.0.0.1:{gateway_port}"
     if existing_url:
         if requests.get(existing_url.rstrip("/") + "/health", timeout=12).ok:
             return existing_url.rstrip("/")
@@ -708,7 +822,7 @@ def start_quick_tunnel(existing_url: str | None = None, log_path: Path | None = 
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("w", encoding="utf-8") as output:
         process = subprocess.Popen([str(CLOUDFLARED_BIN), "tunnel", "--no-autoupdate",
-                                    "--url", f"http://127.0.0.1:{api_port}"],
+                                    "--url", gateway_url],
                                    stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                    start_new_session=True, text=True)
     for _ in range(60):
@@ -739,6 +853,11 @@ def verify_public_endpoint(public_url: str, expected_model: str | None = None) -
     model_id = expected_model or (available[0] if available else None)
     if not model_id or model_id not in available:
         raise RuntimeError("Expected model ID not advertised by vLLM: " + str(available))
+    for blocked_path in ("/invocations", "/metrics", "/docs"):
+        blocked = requests.get(base + blocked_path, timeout=15)
+        if blocked.status_code != 404:
+            raise RuntimeError("Public gateway unexpectedly exposes " + blocked_path
+                               + " (HTTP " + str(blocked.status_code) + ").")
     chat = requests.post(base + "/v1/chat/completions", headers={**headers, "Content-Type": "application/json"},
                          json={"model": model_id, "messages": [{"role": "user", "content": "Reply exactly: vLLM inference verified."}],
                                "max_tokens": 24, "stream": False}, timeout=240)
@@ -911,6 +1030,15 @@ def upload_model_cache(data_dir: Path, username: str, slug: str, family: str, va
     (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     _write_dataset_metadata(stage, username, slug, "Private vLLM Hugging Face Model Cache",
                             "Private Hugging Face checkpoint cache for " + model_id + "; keep private.")
+    attached = find_attached_dataset(username, slug, "manifest.json")
+    if attached and not force:
+        try:
+            existing = json.loads((attached / "manifest.json").read_text(encoding="utf-8"))
+            if existing == manifest:
+                log("Model cache manifest and file hashes match; skipping duplicate upload.")
+                return False
+        except Exception:
+            pass
     log(f"Preparing {len(entries)} files ({manifest['total_bytes']/(1024**3):.2f} GiB) for private upload.")
     _upload_create_or_version(stage, username, slug, env, "Update vLLM model cache: " + model_id)
     return True
