@@ -51,7 +51,7 @@ class VllmKaggleTests(unittest.TestCase):
     def test_notebook_clones_correct_repository(self):
         notebook_path = Path(__file__).resolve().parents[1] / "notebooks" / "Strata_Kaggle_Launcher.ipynb"
         notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
-        sources = "\\n".join("".join(cell.get("source", [])) for cell in notebook["cells"])
+        sources = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"])
         self.assertIn("https://github.com/rupenkashyap99-sys/Vllm-qwen-launcher.git", sources)
         self.assertNotIn("devzonex-" + "strata-kaggle", sources)
 
@@ -291,15 +291,15 @@ class VllmKaggleTests(unittest.TestCase):
             process.poll.return_value = None
 
             def start_process(command, **kwargs):
-                kwargs["stdout"].write("INF quick tunnel https://abc-123.trycloudflare.com\\n")
+                kwargs["stdout"].write("INF quick tunnel https://abc-123.trycloudflare.com\n")
                 kwargs["stdout"].flush()
                 return process
 
-            with patch("requests.get", return_value=MagicMock(ok=True)), \\
-                 patch.object(sk, "start_public_proxy", return_value=8123), \\
-                 patch.object(sk, "install_cloudflared_if_missing"), \\
-                 patch.object(sk, "CLOUDFLARED_BIN", Path(td) / "cloudflared"), \\
-                 patch.object(sk.subprocess, "Popen", side_effect=start_process) as popen, \\
+            with patch("requests.get", return_value=MagicMock(ok=True)), \
+                 patch.object(sk, "start_public_proxy", return_value=8123), \
+                 patch.object(sk, "install_cloudflared_if_missing"), \
+                 patch.object(sk, "CLOUDFLARED_BIN", Path(td) / "cloudflared"), \
+                 patch.object(sk.subprocess, "Popen", side_effect=start_process) as popen, \
                  patch.object(sk.time, "sleep"):
                 url = sk.start_quick_tunnel(log_path=log_path, api_port=8000)
 
