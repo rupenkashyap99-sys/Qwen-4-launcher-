@@ -13,6 +13,7 @@ This branch migrates the existing Kaggle launcher from vLLM to the official Olla
 |---|---|
 | Source model | `qwen3.6:35b-a3b-coding` |
 | Ollama model size | 23–24 GB |
+| Checkpoint format / quantization | GGUF / Q4_K_M |
 | Published native context | 256K |
 | Served alias | `qwen3.6-35b-coding-64k` |
 | Requested context | 65,536 (`num_ctx`) |
@@ -21,7 +22,7 @@ This branch migrates the existing Kaggle launcher from vLLM to the official Olla
 | Public API | Cloudflare Quick Tunnel → gateway only |
 | Client | OpenCode Desktop |
 
-The exact model tag is listed in the [Ollama library](https://ollama.com/library/qwen3.6%3A35b-a3b-coding). Its listed package is approximately 23–24 GB and the model page reports a 256K context window. The notebook sets 65,536 context explicitly in a Modelfile and verifies the resulting Ollama model metadata before serving. <https://ollama.com/library/qwen3.6%3A35b-a3b-coding>
+The exact model tag is listed in the [Ollama library](https://ollama.com/library/qwen3.6%3A35b-a3b-coding). The published package is approximately 23–24 GB, uses the Q4_K_M GGUF quantization, and reports a 256K context window. Before serving, the helper checks the exact tag, GGUF format, Qwen MoE architecture, tokenizer metadata, chat template and quantization; it then sets 65,536 context explicitly in a Modelfile and verifies the resulting Ollama model metadata. <https://ollama.com/library/qwen3.6%3A35b-a3b-coding>
 
 ## Important dual-T4 limitation
 
