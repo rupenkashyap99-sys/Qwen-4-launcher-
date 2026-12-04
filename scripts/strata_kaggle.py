@@ -1599,13 +1599,21 @@ def verify_ollama_gpu_allocation(minimum_memory_mib: int = 256) -> dict[str, Any
         parts = [x.strip() for x in line.split(",")]
         if len(parts) == 2:
             mapping[parts[1]] = int(parts[0])
+    ps_result=subprocess.run(["ps","-eo","pid,args"],text=True,stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,timeout=10,check=False)
+    runner_pids=set()
+    for line in (ps_result.stdout or "").splitlines()[1:]:
+        fields=line.strip().split(None,1)
+        if len(fields)==2 and "ollama runner" in fields[1].lower():
+            try:runner_pids.add(int(fields[0]))
+            except ValueError:pass
     allocations = {}
     for line in (result.stdout or "").splitlines():
         parts = [x.strip() for x in line.split(",")]
         if len(parts) == 3:
             try:
-                idx, used = mapping.get(parts[1]), int(float(parts[2]))
-                if idx is not None:
+                pid, idx, used = int(parts[0]), mapping.get(parts[1]), int(float(parts[2]))
+                if idx is not None and pid in runner_pids:
                     allocations[idx] = max(allocations.get(idx, 0), used)
             except ValueError:
                 pass
@@ -1763,7 +1771,8 @@ def verify_ollama_gateway(gateway_port: int = 8000, expected_model: str = OLLAMA
     headers={"Authorization":"Bearer "+_read_key()}
     models=requests.get(base+"/v1/models",headers=headers,timeout=20);models.raise_for_status()
     ids=[x.get("id") for x in models.json().get("data",[]) if isinstance(x,dict)]
-    if expected_model not in ids:raise RuntimeError("Expected model not advertised: "+str(ids))
+    matched=next((item for item in ids if item==expected_model or item==expected_model+":latest"),None)
+    if not matched:raise RuntimeError("Expected model not advertised: "+str(ids))
     return {"unauthenticated_status":unauth.status_code,"authenticated_status":models.status_code,"models":ids}
 
 
@@ -1822,12 +1831,13 @@ def stop_ollama_server() -> None:
 
 
 def ollama_opencode_config_snippet(public_url: str, model_id: str = OLLAMA_MODEL_ALIAS) -> str:
-    provider={"name":"Kaggle Ollama","npm":"@ai-sdk/openai-compatible","options":{
-        "baseURL":public_url.rstrip("/")+"/v1","apiKey":"{env:OLLAMA_API_KEY}"},
+    provider={"name":"Kaggle Ollama","package":"@opencode/ai/providers/openai-compatible",
+        "settings":{"baseURL":public_url.rstrip("/")+"/v1","apiKey":"{env:OLLAMA_API_KEY}"},
         "models":{model_id:{"name":"Qwen3.6 35B A3B Coding (Ollama, 64K)",
-        "limit":{"context":OLLAMA_CONTEXT,"output":4096},"tool_call":True}}}
+        "modelID":model_id,"capabilities":{"tools":True,"input":["text"],"output":["text"]},
+        "limit":{"context":OLLAMA_CONTEXT,"output":4096}}}}
     return json.dumps({"$schema":"https://opencode.ai/config.json",
-        "model":"ollama-kaggle/"+model_id,"provider":{"ollama-kaggle":provider}},indent=2)
+        "model":"ollama-kaggle/"+model_id,"providers":{"ollama-kaggle":provider}},indent=2)
 
 
 def read_ollama_metrics(port: int = OLLAMA_PORT) -> dict[str, Any]:
@@ -1886,9 +1896,10 @@ def verify_ollama_public_endpoint(public_url: str, expected_model: str = OLLAMA_
     headers={"Authorization":"Bearer "+_read_key(),"Content-Type":"application/json"}
     models=requests.get(base+"/v1/models",headers=headers,timeout=30);models.raise_for_status()
     ids=[x.get("id") for x in models.json().get("data",[]) if isinstance(x,dict)]
-    if expected_model not in ids:raise RuntimeError("Expected Ollama model is not advertised: "+str(ids))
+    matched=next((item for item in ids if item==expected_model or item==expected_model+":latest"),None)
+    if not matched:raise RuntimeError("Expected Ollama model is not advertised: "+str(ids))
     chat=requests.post(base+"/v1/chat/completions",headers=headers,
-        json={"model":expected_model,"messages":[{"role":"user","content":"Reply exactly: Ollama inference verified."}],
+        json={"model":matched,"messages":[{"role":"user","content":"Reply exactly: Ollama inference verified."}],
               "max_tokens":24,"stream":False},timeout=600)
     chat.raise_for_status()
     choices=chat.json().get("choices",[])
