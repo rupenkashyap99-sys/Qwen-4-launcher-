@@ -1,4 +1,4 @@
-"""Guided Kaggle helpers for running Strata-supported models safely."""
+"""Guided Kaggle helpers for running Qwen models with vLLM safely."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -16,28 +16,49 @@ import subprocess
 import sys
 import tarfile
 import time
+import secrets
+import importlib.metadata
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 WORKING = Path("/kaggle/working")
 INPUT_ROOT = Path("/kaggle/input/datasets")
-STRATA_ROOT = Path("/root/.local/share/strata")
-STRATA_BIN = Path("/root/.local/bin/strata")
+VLLM_LOG = WORKING / "vllm-server.log"
+API_KEY_FILE = Path("/tmp/vllm_api_key")
+MODEL_CACHE_FORMAT = "vllm.hf-model-cache.v1"
+RUNTIME_CACHE_FORMAT = "vllm.environment-cache.v1"
 CLOUDFLARED_BIN = Path("/root/.local/bin/cloudflared")
 
 
 def log(message: str) -> None:
-    print("[DevZoneX Strata] " + message, flush=True)
+    print("[vLLM Kaggle] " + redact(str(message)), flush=True)
+    print("[vLLM Kaggle] " + message, flush=True)
 
 
 def redact(text: str) -> str:
-    text = re.sub(r"sk-strata-[A-Za-z0-9._~-]+", "sk-strata-<redacted>", text)
+    text = re.sub(r"(?i)(authorization\\s*:\\s*bearer\\s+)\\S+", r"\\1<redacted>", text)
+    text = re.sub(r"(?i)(KAGGLE_API_TOKEN\\s*=\\s*)\\S+", r"\\1<redacted>", text)
+    text = re.sub(r"(?i)(VLLM_API_KEY\\s*=\\s*)\\S+", r"\\1<redacted>", text)
+    text = re.sub(r"(?i)(--api-key\\s+)\\S+", r"\\1<redacted>", text)
+    return text
+    text = re.sub(r"sk-vllm-[A-Za-z0-9._~-]+", "sk-vllm-<redacted>", text)
     text = re.sub(r"(?i)(authorization\s*:\s*bearer\s+)\S+", r"\1<redacted>", text)
     text = re.sub(r"(?i)(KAGGLE_API_TOKEN\s*=\s*)\S+", r"\1<redacted>", text)
     return text
 
 
 def run_command(command: list[str], *, check: bool = True, timeout: int | None = None,
+                env: dict[str, str] | None = None, capture: bool = True) -> subprocess.CompletedProcess[str]:
+    safe_command = redact(" ".join(command))
+    result = subprocess.run(command, text=True, stdout=subprocess.PIPE if capture else None,
+                            stderr=subprocess.STDOUT if capture else None, env=env,
+                            timeout=timeout, check=False)
+    output = redact((result.stdout or "") if capture else "")
+    if output.strip():
+        print(output, end="" if output.endswith("\\n") else "\\n", flush=True)
+    if check and result.returncode:
+        raise RuntimeError(f"Command failed ({result.returncode}): {safe_command}\\n{output[-5000:]}")
+    return result
                 env: dict[str, str] | None = None, capture: bool = True) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(
         command, text=True, stdout=subprocess.PIPE if capture else None,
@@ -201,7 +222,7 @@ def run_streaming(command: list[str], *, check: bool = True, timeout: int | None
                                 change = f", +{delta / (1024**2):.1f} MiB since last check"
                         details.append(f"{path}: {count} files, {size / (1024**3):.2f} GiB{change}")
                         previous_snapshots[label] = current
-                    print(f"[DevZoneX Strata] {heartbeat_label} still running ({int(now - (deadline - timeout)) if deadline and timeout else int(now - last_heartbeat)}s elapsed)."
+                    print(f"[vLLM Kaggle] {heartbeat_label} still running ({int(now - (deadline - timeout)) if deadline and timeout else int(now - last_heartbeat)}s elapsed)."
                           + (("\n  " + "\n  ".join(details)) if details else ""), flush=True)
                     last_heartbeat = now
                 continue
@@ -237,6 +258,7 @@ def run_streaming(command: list[str], *, check: bool = True, timeout: int | None
 
 
 def _gpu_names() -> list[str]:
+    return [gpu["name"] for gpu in _gpu_inventory()]
     try:
         result = subprocess.run(
             ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
@@ -248,11 +270,52 @@ def _gpu_names() -> list[str]:
         return []
 
 
+def _gpu_inventory() -> list[dict[str, Any]]:
+    query = ["nvidia-smi", "--query-gpu=index,name,memory.total,memory.free,utilization.gpu,memory.used,temperature.gpu,power.draw",
+             "--format=csv,noheader,nounits"]
+    try:
+        result = subprocess.run(query, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, check=True)
+    except Exception:
+        return []
+    rows = []
+    for line in result.stdout.splitlines():
+        fields = [part.strip() for part in line.split(",")]
+        if len(fields) != 8:
+            continue
+        try:
+            row = {"index": int(fields[0]), "name": fields[1], "memory_total_mib": int(float(fields[2])),
+                   "memory_free_mib": int(float(fields[3])), "utilization_percent": int(float(fields[4])),
+                   "memory_used_mib": int(float(fields[5])),
+                   "temperature_c": int(float(fields[6])) if fields[6] not in {"N/A", "[Not Supported]"} else None,
+                   "power_w": float(fields[7]) if fields[7] not in {"N/A", "[Not Supported]"} else None,
+                   "compute_capability": None}
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    row["compute_capability"] = ".".join(map(str, torch.cuda.get_device_capability(row["index"])))
+            except Exception:
+                pass
+            rows.append(row)
+        except (TypeError, ValueError):
+            continue
+    return rows
+
+
 def hardware_summary() -> dict[str, Any]:
+    inventory = _gpu_inventory()
+    try:
+        import torch
+        torch_info = {"version": torch.__version__, "cuda_available": torch.cuda.is_available(),
+                      "cuda_version": torch.version.cuda, "gpu_count": torch.cuda.device_count()}
+    except Exception as exc:
+        torch_info = {"available": False, "error": str(exc)}
+    return {"platform": platform.platform(), "machine": platform.machine(), "gpu_count": len(inventory),
+            "gpu_names": [g["name"] for g in inventory], "gpus": inventory, "torch": torch_info}
     return {"platform": platform.platform(), "machine": platform.machine(), "gpu_names": _gpu_names()}
 
 
 def default_gpu_list() -> str:
+    return ",".join(str(g["index"]) for g in _gpu_inventory())
     names = _gpu_names()
     return ",".join(str(i) for i in range(len(names))) if names else "0"
 
@@ -272,16 +335,18 @@ def find_attached_dataset(owner: str, slug: str, marker: str | None = None) -> P
 
 
 def safe_extract_runtime(archive: Path, destination: Path) -> None:
+    """Refuse legacy engine archives; GPU-specific Python environments are rebuilt."""
+    raise RuntimeError("Legacy runtime archives are not restored. Install vLLM for the active Kaggle CUDA/PyTorch stack.")
     """Safely extract runtime paths, normalizing internal absolute symlinks.
 
-    Runtime archives created from STRATA_ROOT can contain absolute symlinks
-    such as terminal/current -> /root/.local/share/strata/terminal/<version>.
+    Runtime archives created from VLLM_ROOT can contain absolute symlinks
+    such as terminal/current -> /root/.local/share/vllm/terminal/<version>.
     Rewrite those to archive-relative links, but only when the target remains
-    inside STRATA_ROOT and within the same allowed top-level runtime tree.
+    inside VLLM_ROOT and within the same allowed top-level runtime tree.
     """
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
-    runtime_root = Path(STRATA_ROOT).absolute()
+    runtime_root = Path(VLLM_ROOT).absolute()
 
     with tarfile.open(archive, "r:") as tf:
         members = tf.getmembers()
@@ -298,7 +363,7 @@ def safe_extract_runtime(archive: Path, destination: Path) -> None:
             link_text = member.linkname
             if os.path.isabs(link_text):
                 # Absolute links are only accepted when their target is inside
-                # the known Strata runtime root. Convert that target back to
+                # the known vLLM runtime root. Convert that target back to
                 # a path relative to the archive's top-level tree.
                 absolute_target = Path(os.path.normpath(link_text))
                 try:
@@ -358,15 +423,37 @@ def _remove_existing_path(path: Path) -> None:
         shutil.rmtree(path)
 
 def restore_runtime_cache(owner: str, slug: str) -> bool:
-    ds = find_attached_dataset(owner, slug, "strata-runtime-cache.bin")
+    """Restore portable environment metadata and cloudflared, never GPU-specific Python binaries."""
+    ds = find_attached_dataset(owner, slug, "runtime-manifest.json")
     if not ds:
-        log("Runtime cache not attached; Strata will be installed if needed.")
+        log("No environment cache attached; vLLM will be installed for this runtime.")
         return False
-    archive = ds / "strata-runtime-cache.bin"
+    try:
+        meta = json.loads((ds / "runtime-manifest.json").read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise RuntimeError("Cannot read vLLM environment-cache manifest.") from exc
+    if meta.get("format") != RUNTIME_CACHE_FORMAT:
+        log("Attached environment cache is incompatible; skipping restore.")
+        return False
+    if str(meta.get("python", "")).split(".")[:2] != platform.python_version().split(".")[:2]:
+        log("Cached Python differs; rebuilding the environment.")
+    binary = ds / "cloudflared"
+    if binary.is_file():
+        CLOUDFLARED_BIN.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(binary, CLOUDFLARED_BIN)
+        CLOUDFLARED_BIN.chmod(0o755)
+        log("Restored portable cloudflared binary.")
+    log("Environment metadata restored; vLLM will be installed/validated for this CUDA runtime.")
+    return True
+    ds = find_attached_dataset(owner, slug, "vllm-runtime-cache.bin")
+    if not ds:
+        log("Runtime cache not attached; vLLM will be installed if needed.")
+        return False
+    archive = ds / "vllm-runtime-cache.bin"
     if not archive.is_file():
         log("Runtime archive missing; skipping runtime restore.")
         return False
-    checksum = ds / "strata-runtime-cache.bin.sha256"
+    checksum = ds / "vllm-runtime-cache.bin.sha256"
     if checksum.is_file():
         expected = checksum.read_text(encoding="utf-8").strip().split()[0]
         if _sha256(archive) != expected:
@@ -382,29 +469,29 @@ def restore_runtime_cache(owner: str, slug: str) -> bool:
         saved_gpus = meta.get("gpu_names") or []
         current_gpus = _gpu_names()
         if saved_gpus and current_gpus and saved_gpus != current_gpus:
-            log("GPU differs from cache; restoring terminal but Strata may need a compatible engine.")
+            log("GPU differs from cache; restoring terminal but vLLM may need a compatible engine.")
 
-    # Avoid overwriting an executable currently being used by a Strata service/CLI.
+    # Avoid overwriting an executable currently being used by a vLLM service/CLI.
     # If the installed runtime matches this cache, reuse it without extracting over it.
     os.environ["PATH"] = "/root/.local/bin:" + os.environ.get("PATH", "")
     existing_version = None
-    if shutil.which("strata"):
-        probe = subprocess.run(["strata", "--version"], text=True, stdout=subprocess.PIPE,
+    if shutil.which("vllm"):
+        probe = subprocess.run(["vllm", "--version"], text=True, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, timeout=60, check=False)
         existing_version = (probe.stdout or "").strip().splitlines()[0] if probe.stdout else None
-    cached_version = str(meta.get("strata_version", "")).strip()
+    cached_version = str(meta.get("vllm_version", "")).strip()
     engine_dirs = [str(x) for x in meta.get("engine_dirs", [])]
     engine_cache_ok = bool(engine_dirs) and all(
-        (STRATA_ROOT / "components" / "engine" / name).is_dir() for name in engine_dirs
+        (VLLM_ROOT / "components" / "engine" / name).is_dir() for name in engine_dirs
     )
     if (existing_version and cached_version and existing_version == cached_version
-            and STRATA_BIN.exists() and engine_cache_ok):
-        log("A matching Strata terminal and engine are already installed; reusing them without extraction to avoid overwriting a busy Python executable.")
+            and VLLM_BIN.exists() and engine_cache_ok):
+        log("A matching vLLM terminal and engine are already installed; reusing them without extraction to avoid overwriting a busy Python executable.")
         return True
 
-    if shutil.which("strata"):
-        log("Stopping any existing Strata server before replacing its runtime files…")
-        stopped = subprocess.run(["strata", "launch", "--stop"], text=True,
+    if shutil.which("vllm"):
+        log("Stopping any existing vLLM server before replacing its runtime files…")
+        stopped = subprocess.run(["vllm", "launch", "--stop"], text=True,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  timeout=90, check=False)
         if stopped.stdout and stopped.stdout.strip():
@@ -412,8 +499,8 @@ def restore_runtime_cache(owner: str, slug: str) -> bool:
         # The CLI can report that nothing was running; that is not a failure.
         time.sleep(1)
 
-    log("Verifying and extracting Strata runtime cache into a staging directory…")
-    staging_root = Path("/root/.local/share/strata-restore-staging")
+    log("Verifying and extracting vLLM runtime cache into a staging directory…")
+    staging_root = Path("/root/.local/share/vllm-restore-staging")
     if staging_root.exists():
         shutil.rmtree(staging_root)
     staging_root.mkdir(parents=True, exist_ok=True)
@@ -424,22 +511,22 @@ def restore_runtime_cache(owner: str, slug: str) -> bool:
     if not staged_terminal.is_dir() or not staged_components.is_dir():
         shutil.rmtree(staging_root, ignore_errors=True)
         raise RuntimeError("Runtime archive must contain terminal/ and components/ directories.")
-    staged_bin = staged_terminal / "current" / "bin" / "strata"
+    staged_bin = staged_terminal / "current" / "bin" / "vllm"
     if not staged_bin.exists():
-        matches = sorted(staged_terminal.glob("*/bin/strata"))
+        matches = sorted(staged_terminal.glob("*/bin/vllm"))
         if not matches:
             shutil.rmtree(staging_root, ignore_errors=True)
-            raise RuntimeError("No strata executable found in runtime archive.")
+            raise RuntimeError("No vllm executable found in runtime archive.")
 
-    STRATA_ROOT.mkdir(parents=True, exist_ok=True)
+    VLLM_ROOT.mkdir(parents=True, exist_ok=True)
     # Replace only after staging has extracted and validated successfully.
     for part in ("terminal", "components"):
-        old_path = STRATA_ROOT / part
+        old_path = VLLM_ROOT / part
         _remove_existing_path(old_path)
         os.replace(staging_root / part, old_path)
     staged_tools = staging_root / "tools"
     if staged_tools.is_dir():
-        tools_root = STRATA_ROOT / "tools"
+        tools_root = VLLM_ROOT / "tools"
         tools_root.mkdir(parents=True, exist_ok=True)
         for tool in staged_tools.iterdir():
             target = tools_root / tool.name
@@ -448,18 +535,18 @@ def restore_runtime_cache(owner: str, slug: str) -> bool:
             os.replace(tool, target)
     shutil.rmtree(staging_root, ignore_errors=True)
 
-    STRATA_BIN.parent.mkdir(parents=True, exist_ok=True)
-    target = STRATA_ROOT / "terminal" / "current" / "bin" / "strata"
+    VLLM_BIN.parent.mkdir(parents=True, exist_ok=True)
+    target = VLLM_ROOT / "terminal" / "current" / "bin" / "vllm"
     if not target.exists():
-        matches = sorted((STRATA_ROOT / "terminal").glob("*/bin/strata"))
+        matches = sorted((VLLM_ROOT / "terminal").glob("*/bin/vllm"))
         if not matches:
-            raise RuntimeError("No strata executable found in restored runtime cache.")
+            raise RuntimeError("No vllm executable found in restored runtime cache.")
         target = matches[-1]
-    STRATA_BIN.unlink(missing_ok=True)
-    STRATA_BIN.symlink_to(target)
+    VLLM_BIN.unlink(missing_ok=True)
+    VLLM_BIN.symlink_to(target)
     os.environ["PATH"] = "/root/.local/bin:" + os.environ.get("PATH", "")
-    run_command([str(STRATA_BIN), "--version"], timeout=60)
-    saved_cloudflared = STRATA_ROOT / "tools" / "cloudflared"
+    run_command([str(VLLM_BIN), "--version"], timeout=60)
+    saved_cloudflared = VLLM_ROOT / "tools" / "cloudflared"
     if saved_cloudflared.is_file() and not CLOUDFLARED_BIN.exists():
         CLOUDFLARED_BIN.parent.mkdir(parents=True, exist_ok=True)
         saved_cloudflared.chmod(0o755)
@@ -468,20 +555,47 @@ def restore_runtime_cache(owner: str, slug: str) -> bool:
     return True
 
 
-def install_strata_if_missing() -> None:
+def install_vllm_if_missing(env: dict[str, str] | None = None) -> str:
+    """Install the official vLLM release required by the Qwen3.6 model card."""
+    try:
+        import torch
+    except Exception as exc:
+        raise RuntimeError("PyTorch is unavailable; select a Kaggle NVIDIA GPU runtime.") from exc
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA is unavailable; enable a Kaggle NVIDIA GPU and restart.")
+    if not shutil.which("uv"):
+        run_command([sys.executable, "-m", "pip", "install", "--quiet", "uv"], timeout=300, env=env)
+    from packaging.version import Version
+    try:
+        version = importlib.metadata.version("vllm")
+    except importlib.metadata.PackageNotFoundError:
+        version = ""
+    if version and Version(version) >= Version("0.19.0"):
+        log("Existing vLLM " + version + " meets the Qwen3.6 minimum.")
+        return version
+    run_streaming(["uv", "pip", "install", "--system", "--torch-backend=auto", "vllm>=0.19.0"],
+                  timeout=3600, env=env, heartbeat_interval=30, heartbeat_label="vLLM installation")
+    version = importlib.metadata.version("vllm")
+    if Version(version) < Version("0.19.0"):
+        raise RuntimeError("Installed vLLM " + version + " is older than required 0.19.0.")
+    import torch
+    if not torch.cuda.is_available():
+        raise RuntimeError("vLLM install completed but CUDA is unavailable.")
+    log("Verified vLLM " + version + " / CUDA " + str(torch.version.cuda))
+    return version
     os.environ["PATH"] = "/root/.local/bin:" + os.environ.get("PATH", "")
-    if shutil.which("strata"):
-        run_command(["strata", "--version"], timeout=60)
+    if shutil.which("vllm"):
+        run_command(["vllm", "--version"], timeout=60)
         return
-    installer = Path("/tmp/strata-install.sh")
+    installer = Path("/tmp/vllm-install.sh")
     run_command(["curl", "-fsSL",
-                 "https://github.com/Niko1221/Strata/releases/latest/download/install.sh",
+                 "https://github.com/Niko1221/vLLM/releases/latest/download/install.sh",
                  "-o", str(installer)], timeout=180)
     run_command(["sh", str(installer)], timeout=900)
     os.environ["PATH"] = "/root/.local/bin:" + os.environ.get("PATH", "")
-    if not shutil.which("strata"):
-        raise RuntimeError("Strata installer completed but the command is not on PATH.")
-    run_command(["strata", "--version"], timeout=60)
+    if not shutil.which("vllm"):
+        raise RuntimeError("vLLM installer completed but the command is not on PATH.")
+    run_command(["vllm", "--version"], timeout=60)
 
 
 def _copy_verified(
@@ -530,6 +644,60 @@ def _copy_verified(
 
 def restore_model_cache(owner: str, slug: str, data_dir: Path, workers: int = 8,
                         family: str | None = None, variant: str | None = None,
+                        restore_mode: str = "copy", model_id: str | None = None) -> bool:
+    """Restore a private Hugging Face snapshot with manifest, size and SHA-256 validation."""
+    if restore_mode not in {"copy", "symlink"}:
+        raise ValueError("restore_mode must be 'copy' or 'symlink'.")
+    ds = find_attached_dataset(owner, slug, "manifest.json")
+    if not ds:
+        log("Model cache not attached; Hugging Face will download the selected checkpoint.")
+        return False
+    try:
+        manifest = json.loads((ds / "manifest.json").read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise RuntimeError("Cannot read Hugging Face cache manifest.") from exc
+    if manifest.get("format") != MODEL_CACHE_FORMAT:
+        log("Attached dataset is not a vLLM Hugging Face model cache; skipping.")
+        return False
+    if model_id and manifest.get("model_id") != model_id:
+        raise RuntimeError("Attached model cache does not match MODEL_ID.")
+    entries = manifest.get("files", [])
+    if not entries:
+        raise RuntimeError("Model cache manifest is empty.")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    validated = []
+    for item in entries:
+        rel = PurePosixPath(item["relative_path"])
+        if rel.is_absolute() or ".." in rel.parts:
+            raise RuntimeError("Unsafe model-cache path: " + str(rel))
+        source = ds / item["dataset_name"]
+        size = int(item["size"])
+        if not source.is_file() or source.stat().st_size != size:
+            raise RuntimeError("Model cache file missing or size mismatch: " + item["dataset_name"])
+        if item.get("sha256") and _sha256(source) != item["sha256"]:
+            raise RuntimeError("Model cache SHA-256 mismatch: " + item["dataset_name"])
+        validated.append((source, data_dir.joinpath(*rel.parts), size))
+    if restore_mode == "symlink":
+        for source, target, size in validated:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_symlink() and target.resolve() == source.resolve():
+                continue
+            if target.is_symlink():
+                target.unlink()
+            elif target.exists():
+                if target.is_file() and target.stat().st_size == size:
+                    continue
+                raise RuntimeError("Restore target contains unexpected content: " + str(target))
+            target.symlink_to(source.resolve())
+        log("Model cache restored using symlinks.")
+        return True
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futures = [pool.submit(_copy_verified, source, target) for source, target, _ in validated]
+        for future in concurrent.futures.as_completed(futures):
+            future.result()
+    log("Hugging Face model snapshot restored and size-verified.")
+    return True
+                        family: str | None = None, variant: str | None = None,
                         restore_mode: str = "copy") -> bool:
     """Restore a private cache by copying files locally or symlinking to the Kaggle input mount.
 
@@ -541,13 +709,13 @@ def restore_model_cache(owner: str, slug: str, data_dir: Path, workers: int = 8,
         raise ValueError("restore_mode must be 'copy' or 'symlink'.")
     ds = find_attached_dataset(owner, slug, "manifest.json")
     if not ds:
-        log("Model cache not attached; Strata will download the selected model on first launch.")
+        log("Model cache not attached; vLLM will download the selected model on first launch.")
         return False
     try:
         manifest = json.loads((ds / "manifest.json").read_text(encoding="utf-8"))
     except Exception as exc:
         raise RuntimeError("Cannot read model-cache manifest.") from exc
-    if manifest.get("format") != "devzonex.strata-model-cache.v1":
+    if manifest.get("format") != "devzonex.vllm-model-cache.v1":
         log("Unrecognized model cache manifest; not restoring it.")
         return False
     saved = manifest.get("model", {})
@@ -653,7 +821,7 @@ def restore_model_cache(owner: str, slug: str, data_dir: Path, workers: int = 8,
             percent = 100.0 if total == 0 else min(100.0, 100 * state["progress_bytes"] / total)
             speed_mib_s = state["copied_bytes"] / (1024 ** 2) / elapsed_seconds
             progress_text = (
-                f"[DevZoneX Strata] Model restore: "
+                f"[vLLM Kaggle] Model restore: "
                 f"{state['progress_bytes'] / (1024 ** 3):.2f}/{total / (1024 ** 3):.2f} GiB "
                 f"({percent:.1f}%) | {len(state['completed'])}/{total_files} files complete "
                 f"| {len(state['active'])} copying | {speed_mib_s:.1f} MiB/s "
@@ -681,8 +849,12 @@ def restore_model_cache(owner: str, slug: str, data_dir: Path, workers: int = 8,
 
 
 
-def _cached_model_path(data_dir: Path, family: str, variant: str) -> Path | None:
-    """Find a compatible-looking local GGUF to prevent Strata redownloading restored models."""
+def _cached_model_path(data_dir: Path, family: str = "", variant: str = "") -> Path | None:
+    """Return a local HF model snapshot only when config and tokenizer metadata exist."""
+    if (data_dir / "config.json").is_file() and (data_dir / "tokenizer_config.json").is_file():
+        return data_dir
+    return None
+    """Find a compatible-looking local GGUF to prevent vLLM redownloading restored models."""
     models_dir = data_dir / "models"
     if not models_dir.is_dir():
         return None
@@ -702,7 +874,9 @@ def _cached_model_path(data_dir: Path, family: str, variant: str) -> Path | None
     )
 
 
-def _model_source_args(data_dir: Path, family: str, variant: str) -> list[str]:
+def _model_source_args(data_dir: Path, family: str = "", variant: str = "") -> list[str]:
+    cached = _cached_model_path(data_dir, family, variant)
+    return [str(cached)] if cached else []
     cached = _cached_model_path(data_dir, family, variant)
     if cached:
         log("Using local model files at " + str(cached) + " (avoiding a new model download).")
@@ -710,42 +884,177 @@ def _model_source_args(data_dir: Path, family: str, variant: str) -> list[str]:
     return ["--data-dir", str(data_dir)]
 
 
-def run_plan(family: str, variant: str, context: str, vision: str,
+def verify_model_config(model_path: Path, model_id: str, max_model_len: int,
+                        quantization: str = "fp8") -> dict[str, Any]:
+    config_file, tokenizer_file = model_path / "config.json", model_path / "tokenizer_config.json"
+    if not config_file.is_file() or not tokenizer_file.is_file():
+        raise RuntimeError("Checkpoint incomplete: config.json and tokenizer_config.json are required.")
+    config = json.loads(config_file.read_text(encoding="utf-8"))
+    if config.get("model_type") != "qwen3_5_moe" or "Qwen3_5MoeForConditionalGeneration" not in config.get("architectures", []):
+        raise RuntimeError("Unsupported checkpoint architecture: " + str(config.get("architectures")))
+    text_cfg = config.get("text_config", {})
+    native_context = int(text_cfg.get("max_position_embeddings", 0))
+    if native_context and max_model_len > native_context:
+        raise RuntimeError(f"Requested {max_model_len} tokens exceeds native context {native_context}.")
+    declared = config.get("quantization_config", {}).get("quant_method")
+    if quantization and declared and declared != quantization:
+        raise RuntimeError(f"Checkpoint declares {declared} quantization, not {quantization}.")
+    if not any((model_path / name).is_file() for name in ("tokenizer.json", "tokenizer.model")):
+        raise RuntimeError("Checkpoint tokenizer files are missing.")
+    return {"model_id": model_id, "architecture": config["architectures"][0],
+            "model_type": config["model_type"], "native_context": native_context,
+            "quantization": declared or "none"}
+
+
+def download_model(model_id: str, model_cache_dir: Path, revision: str = "main") -> Path:
+    from huggingface_hub import snapshot_download
+    model_cache_dir.mkdir(parents=True, exist_ok=True)
+    if not _cached_model_path(model_cache_dir):
+        log("Downloading Hugging Face checkpoint " + model_id + "; this is a large first download.")
+        snapshot_download(repo_id=model_id, revision=revision, local_dir=str(model_cache_dir), resume_download=True)
+    else:
+        log("Reusing existing Hugging Face snapshot at " + str(model_cache_dir))
+    if not _cached_model_path(model_cache_dir):
+        raise RuntimeError("Download did not produce a complete Hugging Face snapshot.")
+    return model_cache_dir
+
+
+def validate_tensor_parallel(tensor_parallel_size: int, auto_tensor_parallel: bool,
+                             gpu_memory_utilization: float = 0.90,
+                             model_size_gb: float = 37.5) -> tuple[int, list[int]]:
+    inventory = _gpu_inventory()
+    if not inventory:
+        raise RuntimeError("No visible NVIDIA GPUs detected.")
+    if not 0.1 <= gpu_memory_utilization <= 0.98:
+        raise ValueError("GPU_MEMORY_UTILIZATION must be between 0.10 and 0.98.")
+    for gpu in inventory:
+        capability = gpu.get("compute_capability")
+        if not capability or tuple(map(int, capability.split("."))) < (8, 9):
+            raise RuntimeError(f"GPU {gpu['index']} ({gpu['name']}) has compute capability {capability}; official FP8 checkpoint requires SM 8.9+.")
+    def fits(tp: int) -> bool:
+        if tp not in (1, 2, 4, 8) or tp > len(inventory):
+            return False
+        required = (model_size_gb * 1024 / tp) / gpu_memory_utilization * 1.10
+        return all(g["memory_total_mib"] >= required for g in inventory[:tp])
+    if auto_tensor_parallel:
+        choices = [tp for tp in (1, 2, 4, 8) if tp <= len(inventory) and fits(tp)]
+        if not choices:
+            raise RuntimeError("No TP size among 1/2/4/8 has enough compatible VRAM for the FP8 checkpoint and runtime overhead.")
+        selected = min(choices)
+    else:
+        if tensor_parallel_size not in (1, 2, 4, 8):
+            raise ValueError("TENSOR_PARALLEL_SIZE must be 1, 2, 4, or 8.")
+        if tensor_parallel_size > len(inventory) or not fits(tensor_parallel_size):
+            raise RuntimeError(f"Requested TP={tensor_parallel_size} is not supported by visible GPU count/VRAM; no fallback will be attempted.")
+        selected = tensor_parallel_size
+    indices = [g["index"] for g in inventory[:selected]]
+    log(f"Selected TP={selected}, GPU IDs={indices}")
+    for gpu in inventory:
+        log(f"GPU {gpu['index']}: {gpu['name']} | {gpu['memory_total_mib']/1024:.1f} GiB | SM {gpu['compute_capability']}")
+    return selected, indices
+
+
+def run_plan(model_id: str, model_path: Path, max_model_len: int,
+             tensor_parallel_size: int, auto_tensor_parallel: bool,
+             gpu_memory_utilization: float, max_num_seqs: int,
+             quantization: str = "fp8") -> str:
+    if max_num_seqs < 1:
+        raise ValueError("MAX_NUM_SEQS must be >= 1.")
+    info = verify_model_config(model_path, model_id, max_model_len, quantization)
+    tp, gpu_ids = validate_tensor_parallel(tensor_parallel_size, auto_tensor_parallel, gpu_memory_utilization)
+    return json.dumps({"engine": "vLLM", "version_requirement": ">=0.19.0", **info,
+                       "tensor_parallel_size": tp, "gpu_ids": gpu_ids, "max_model_len": max_model_len,
+                       "gpu_memory_utilization": gpu_memory_utilization, "max_num_seqs": max_num_seqs,
+                       "quantization": quantization}, indent=2)
              gpu_list: str, data_dir: Path) -> str:
-    cmd = ["strata", "launch", "--plan", "--family", family, "--model", variant,
+    cmd = ["vllm", "launch", "--plan", "--family", family, "--model", variant,
            *_model_source_args(data_dir, family, variant), "--context", context, "--vision", vision,
            "--mtp", "off", "--tune", "skip", "--access", "cloudflare",
            "--port", "8080", "--gpu", gpu_list]
     result = run_streaming(cmd, timeout=300, check=False,
-                           heartbeat_interval=15, heartbeat_label="Strata launch plan",
-                           progress_paths=[data_dir, STRATA_ROOT / "components"])
+                           heartbeat_interval=15, heartbeat_label="vLLM launch plan",
+                           progress_paths=[data_dir, VLLM_ROOT / "components"])
     output = result.stdout or ""
     if result.returncode:
-        raise RuntimeError("Strata plan failed. Choose a supported family/model variant.")
+        raise RuntimeError("vLLM plan failed. Choose a supported family/model variant.")
     return output
 
 
-def launch_strata(family: str, variant: str, context: str, vision: str,
+def ensure_api_key(value: str | None = None) -> str:
+    key = (value or os.environ.get("VLLM_API_KEY") or "").strip() or secrets.token_urlsafe(32)
+    API_KEY_FILE.write_text(key + "\\n", encoding="utf-8")
+    API_KEY_FILE.chmod(0o600)
+    os.environ["VLLM_API_KEY"] = key
+    return key
+
+
+def stop_vllm_server() -> None:
+    process = globals().get("_VLLM_PROCESS")
+    if process is not None and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=10)
+        log("vLLM server stopped.")
+
+
+def launch_vllm(model_id: str, model_path: Path, max_model_len: int,
+                tensor_parallel_size: int, auto_tensor_parallel: bool,
+                gpu_memory_utilization: float, max_num_seqs: int,
+                quantization: str, api_port: int, api_key: str) -> str:
+    global _VLLM_PROCESS
+    tp, gpu_ids = validate_tensor_parallel(tensor_parallel_size, auto_tensor_parallel, gpu_memory_utilization)
+    verify_model_config(model_path, model_id, max_model_len, quantization)
+    command = ["vllm", "serve", str(model_path), "--host", "0.0.0.0", "--port", str(api_port),
+               "--api-key", api_key, "--tensor-parallel-size", str(tp), "--max-model-len", str(max_model_len),
+               "--gpu-memory-utilization", str(gpu_memory_utilization), "--max-num-seqs", str(max_num_seqs),
+               "--quantization", quantization, "--reasoning-parser", "qwen3", "--enable-auto-tool-choice",
+               "--tool-call-parser", "qwen3_coder", "--language-model-only", "--disable-log-requests"]
+    env = os.environ.copy()
+    env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, gpu_ids))
+    env["VLLM_API_KEY"] = api_key
+    VLLM_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with VLLM_LOG.open("w", encoding="utf-8") as log_file:
+        _VLLM_PROCESS = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT,
+                                         stdin=subprocess.DEVNULL, env=env, start_new_session=True, text=True)
+    log(f"Started vLLM PID {_VLLM_PROCESS.pid}; logs: {VLLM_LOG}; API key redacted.")
+    return str(VLLM_LOG)
                   gpu_list: str, data_dir: Path) -> str:
-    cmd = ["strata", "launch", "--family", family, "--model", variant,
+    cmd = ["vllm", "launch", "--family", family, "--model", variant,
            *_model_source_args(data_dir, family, variant), "--context", context, "--vision", vision,
            "--mtp", "off", "--tune", "skip", "--access", "cloudflare",
            "--port", "8080", "--gpu", gpu_list, "--yes", "--no-tui"]
-    log("Launching Strata. First-time model/engine downloads may take a while.")
+    log("Launching vLLM. First-time model/engine downloads may take a while.")
     result = run_streaming(cmd, timeout=3600, check=False,
-                           heartbeat_interval=20, heartbeat_label="Strata model/engine launch",
-                           progress_paths=[data_dir, STRATA_ROOT / "components"])
+                           heartbeat_interval=20, heartbeat_label="vLLM model/engine launch",
+                           progress_paths=[data_dir, VLLM_ROOT / "components"])
     output = result.stdout or ""
     if result.returncode:
-        raise RuntimeError("Strata launch failed. Inspect the redacted output above.")
+        raise RuntimeError("vLLM launch failed. Inspect the redacted output above.")
     return output
 
 
 def install_cloudflared_if_missing() -> None:
+    os.environ["PATH"] = str(CLOUDFLARED_BIN.parent) + ":" + os.environ.get("PATH", "")
+    if shutil.which("cloudflared"):
+        return
+    machine = platform.machine().lower()
+    asset = {"x86_64": "cloudflared-linux-amd64", "amd64": "cloudflared-linux-amd64",
+             "aarch64": "cloudflared-linux-arm64", "arm64": "cloudflared-linux-arm64"}.get(machine)
+    if not asset:
+        raise RuntimeError("Unsupported cloudflared architecture: " + machine)
+    CLOUDFLARED_BIN.parent.mkdir(parents=True, exist_ok=True)
+    run_command(["curl", "-fL", "--retry", "3",
+                 "https://github.com/cloudflare/cloudflared/releases/latest/download/" + asset,
+                 "-o", str(CLOUDFLARED_BIN)], timeout=600)
+    CLOUDFLARED_BIN.chmod(0o755)
+    run_command([str(CLOUDFLARED_BIN), "--version"], timeout=60)
     os.environ["PATH"] = "/root/.local/bin:" + os.environ.get("PATH", "")
     if shutil.which("cloudflared"):
         return
-    cached = STRATA_ROOT / "tools" / "cloudflared"
+    cached = VLLM_ROOT / "tools" / "cloudflared"
     CLOUDFLARED_BIN.parent.mkdir(parents=True, exist_ok=True)
     if cached.is_file():
         cached.chmod(0o755)
@@ -765,16 +1074,49 @@ def install_cloudflared_if_missing() -> None:
 
 
 def _read_key() -> str:
-    result = subprocess.run(["strata", "launch", "--show-key"], text=True,
+    key = os.environ.get("VLLM_API_KEY", "").strip()
+    if not key and API_KEY_FILE.is_file():
+        key = API_KEY_FILE.read_text(encoding="utf-8").strip()
+    if not key:
+        raise RuntimeError("vLLM API key is unavailable; run ensure_api_key().")
+    return key
+    result = subprocess.run(["vllm", "launch", "--show-key"], text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             timeout=60, check=True)
-    match = re.search(r"sk-strata-[A-Za-z0-9._~-]+", result.stdout or "")
+    match = re.search(r"sk-vllm-[A-Za-z0-9._~-]+", result.stdout or "")
     if not match:
-        raise RuntimeError("Could not safely identify the Strata API key.")
+        raise RuntimeError("Could not safely identify the vLLM API key.")
     return match.group(0)
 
 
-def wait_health(timeout_seconds: int = 900) -> dict[str, Any]:
+def wait_health(timeout_seconds: int = 900, api_port: int = 8000,
+                expected_model: str | None = None) -> dict[str, Any]:
+    import requests
+    base, headers = f"http://127.0.0.1:{api_port}", {"Authorization": "Bearer " + _read_key()}
+    deadline, last = time.time() + timeout_seconds, "no response"
+    while time.time() < deadline:
+        process = globals().get("_VLLM_PROCESS")
+        if process is not None and process.poll() is not None:
+            tail = VLLM_LOG.read_text(encoding="utf-8", errors="replace")[-4000:] if VLLM_LOG.exists() else ""
+            raise RuntimeError("vLLM exited during startup. Recent logs:\\n" + redact(tail))
+        try:
+            health = requests.get(base + "/health", timeout=5)
+            if health.ok:
+                models = requests.get(base + "/v1/models", headers=headers, timeout=10)
+                ids = [x.get("id") for x in models.json().get("data", []) if isinstance(x, dict)] if models.ok else []
+                if expected_model and expected_model not in ids:
+                    last = "expected model not listed: " + str(ids)
+                elif ids:
+                    log("vLLM loaded model: " + ", ".join(ids))
+                    return {"status": "ok", "loaded": True, "model": ids[0], "models": ids}
+                else:
+                    last = "authenticated /v1/models not ready (HTTP " + str(models.status_code) + ")"
+            else:
+                last = "health HTTP " + str(health.status_code)
+        except Exception as exc:
+            last = str(exc)
+        time.sleep(5)
+    raise TimeoutError("vLLM did not become healthy; last result: " + last)
     import requests
     deadline, last = time.time() + timeout_seconds, "no response"
     while time.time() < deadline:
@@ -784,8 +1126,8 @@ def wait_health(timeout_seconds: int = 900) -> dict[str, Any]:
                 body = response.json()
                 if body.get("loaded") is True:
                     if not body.get("api_key"):
-                        raise RuntimeError("Strata has no API-key protection; refusing a public tunnel.")
-                    log("Strata health is OK; model=" + str(body.get("model")))
+                        raise RuntimeError("vLLM has no API-key protection; refusing a public tunnel.")
+                    log("vLLM health is OK; model=" + str(body.get("model")))
                     return body
                 last = "model not loaded yet"
             else:
@@ -795,7 +1137,7 @@ def wait_health(timeout_seconds: int = 900) -> dict[str, Any]:
         except Exception as exc:
             last = str(exc)
         time.sleep(5)
-    raise TimeoutError("Strata did not become healthy; last result: " + last)
+    raise TimeoutError("vLLM did not become healthy; last result: " + last)
 
 
 def _extract_tunnel_url(text: str) -> str | None:
@@ -803,9 +1145,46 @@ def _extract_tunnel_url(text: str) -> str | None:
     return match.group(0) if match else None
 
 
-def start_quick_tunnel(existing_url: str | None = None, log_path: Path | None = None) -> str:
+def start_quick_tunnel(existing_url: str | None = None, log_path: Path | None = None,
+                      api_port: int = 8000) -> str:
+    import requests
+    if not requests.get(f"http://127.0.0.1:{api_port}/health", timeout=8).ok:
+        raise RuntimeError("Local vLLM health check failed; refusing to expose the server.")
     if existing_url:
-        log("Using HTTPS URL printed by Strata.")
+        if requests.get(existing_url.rstrip("/") + "/health", timeout=12).ok:
+            return existing_url.rstrip("/")
+        raise RuntimeError("Supplied Cloudflare URL is not reachable.")
+    install_cloudflared_if_missing()
+    log_path = log_path or (WORKING / "cloudflared.log")
+    if log_path.exists():
+        previous = _extract_tunnel_url(log_path.read_text(encoding="utf-8", errors="replace"))
+        try:
+            if previous and requests.get(previous + "/health", timeout=8).ok:
+                log("Reusing verified Cloudflare URL from the existing log.")
+                return previous
+        except Exception:
+            pass
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("w", encoding="utf-8") as output:
+        process = subprocess.Popen([str(CLOUDFLARED_BIN), "tunnel", "--no-autoupdate",
+                                    "--url", f"http://127.0.0.1:{api_port}"],
+                                   stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                   start_new_session=True, text=True)
+    for _ in range(60):
+        time.sleep(2)
+        if process.poll() is not None:
+            raise RuntimeError("cloudflared exited early; inspect " + str(log_path))
+        url = _extract_tunnel_url(log_path.read_text(encoding="utf-8", errors="replace"))
+        if url:
+            try:
+                if requests.get(url + "/health", timeout=10).ok:
+                    log("Cloudflare Quick Tunnel connectivity verified.")
+                    return url
+            except Exception:
+                pass
+    raise RuntimeError("No reachable trycloudflare.com URL appeared; inspect " + str(log_path))
+    if existing_url:
+        log("Using HTTPS URL printed by vLLM.")
         return existing_url
     install_cloudflared_if_missing()
     log_path = log_path or (WORKING / "cloudflared.log")
@@ -842,6 +1221,32 @@ def verify_public_endpoint(public_url: str, expected_model: str | None = None) -
     base, key = public_url.rstrip("/"), _read_key()
     unauth = requests.get(base + "/v1/models", timeout=20)
     if unauth.status_code not in (401, 403):
+        raise RuntimeError("Unauthenticated /v1/models returned HTTP " + str(unauth.status_code) + "; stop using this tunnel.")
+    headers = {"Authorization": "Bearer " + key}
+    response = requests.get(base + "/v1/models", headers=headers, timeout=30)
+    if not response.ok:
+        raise RuntimeError("Authenticated /v1/models failed: HTTP " + str(response.status_code) + ": " + redact(response.text[:1000]))
+    available = [x.get("id") for x in response.json().get("data", []) if isinstance(x, dict)]
+    model_id = expected_model or (available[0] if available else None)
+    if not model_id or model_id not in available:
+        raise RuntimeError("Expected model ID not advertised by vLLM: " + str(available))
+    chat = requests.post(base + "/v1/chat/completions", headers={**headers, "Content-Type": "application/json"},
+                         json={"model": model_id, "messages": [{"role": "user", "content": "Reply exactly: vLLM inference verified."}],
+                               "max_tokens": 24, "stream": False}, timeout=240)
+    if not chat.ok:
+        raise RuntimeError("Authenticated chat test failed: HTTP " + str(chat.status_code) + ": " + redact(chat.text[:1500]))
+    choices = chat.json().get("choices", [])
+    answer = choices[0].get("message", {}).get("content", "") if choices else ""
+    if not answer:
+        raise RuntimeError("Authenticated chat completion returned no generated response.")
+    print("Authenticated inference response:", str(answer)[:500])
+    print("OpenAI-compatible base URL:", base + "/v1")
+    return {"model_id": model_id, "url": base, "unauthenticated_status": unauth.status_code,
+            "authenticated_status": chat.status_code, "generated_response": str(answer)[:500]}
+    import requests
+    base, key = public_url.rstrip("/"), _read_key()
+    unauth = requests.get(base + "/v1/models", timeout=20)
+    if unauth.status_code not in (401, 403):
         raise RuntimeError("Unauthenticated /v1/models returned HTTP " + str(unauth.status_code) +
                            "; expected 401/403. Stop the tunnel and secure the server.")
     headers = {"Authorization": "Bearer " + key}
@@ -853,12 +1258,12 @@ def verify_public_endpoint(public_url: str, expected_model: str | None = None) -
     available = [x.get("id") for x in rows if isinstance(x, dict) and x.get("id")]
     model_id = expected_model if expected_model in available else (available[0] if available else expected_model)
     if not model_id:
-        raise RuntimeError("Strata did not advertise a model ID from /v1/models.")
+        raise RuntimeError("vLLM did not advertise a model ID from /v1/models.")
     log("Unauthenticated request rejected with HTTP " + str(unauth.status_code) + ".")
     log("Sending short authenticated generation test…")
     chat = requests.post(
         base + "/v1/chat/completions", headers={**headers, "Content-Type": "application/json"},
-        json={"model": model_id, "messages": [{"role": "user", "content": "Reply with exactly: Strata connection working."}],
+        json={"model": model_id, "messages": [{"role": "user", "content": "Reply with exactly: vLLM connection working."}],
               "max_tokens": 32, "reasoning_effort": "none", "stream": False},
         timeout=240,
     )
@@ -871,7 +1276,7 @@ def verify_public_endpoint(public_url: str, expected_model: str | None = None) -
         answer = "".join(part.get("text", "") for part in answer if isinstance(part, dict))
     print("Authenticated test response: " + str(answer))
     print("OpenCode base URL: " + base + "/v1")
-    print("API key was not printed. Retrieve it privately using: strata launch --show-key")
+    print("API key was not printed. Retrieve it privately using: vllm launch --show-key")
     return {"model_id": model_id, "url": base, "unauthenticated_status": unauth.status_code,
             "authenticated_status": chat.status_code}
 
@@ -944,6 +1349,34 @@ def _clean_stage(stage: Path) -> None:
 
 def upload_model_cache(data_dir: Path, username: str, slug: str, family: str, variant: str,
                        env: dict[str, str], license_confirmed: bool, force: bool = False) -> bool:
+    model_id = family
+    if not license_confirmed:
+        log("Model upload skipped; confirm model license and private-storage permission first.")
+        return False
+    if not _cached_model_path(data_dir):
+        raise RuntimeError("No complete Hugging Face checkpoint found at " + str(data_dir))
+    files = sorted(p for p in data_dir.rglob("*") if p.is_file() and not p.is_symlink()
+                   and ".cache" not in p.parts and not p.name.endswith(".part"))
+    if not files:
+        raise RuntimeError("No model snapshot files found.")
+    stage = WORKING / "vllm-model-dataset-stage"
+    _clean_stage(stage)
+    entries = []
+    for number, path in enumerate(files, 1):
+        relative = path.relative_to(data_dir).as_posix()
+        name = f"{number:05d}__" + re.sub(r"[^A-Za-z0-9._-]+", "__", relative.replace("/", "__"))
+        (stage / name).symlink_to(path.resolve())
+        entries.append({"dataset_name": name, "relative_path": relative,
+                        "size": path.stat().st_size, "sha256": _sha256(path)})
+    manifest = {"format": MODEL_CACHE_FORMAT, "model_id": model_id, "revision": variant or "main",
+                "files": entries, "total_bytes": sum(x["size"] for x in entries)}
+    (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\\n", encoding="utf-8")
+    _write_dataset_metadata(stage, username, slug, "Private vLLM Hugging Face Model Cache",
+                            "Private Hugging Face checkpoint cache for " + model_id + "; keep private.")
+    log(f"Preparing {len(entries)} files ({manifest['total_bytes']/(1024**3):.2f} GiB) for private upload.")
+    _upload_create_or_version(stage, username, slug, env, "Update vLLM model cache: " + model_id)
+    return True
+                       env: dict[str, str], license_confirmed: bool, force: bool = False) -> bool:
     if not license_confirmed:
         log("Skipped model upload. Confirm the model terms and enable the explicit license flag first.")
         return False
@@ -951,7 +1384,7 @@ def upload_model_cache(data_dir: Path, username: str, slug: str, family: str, va
     if attached and not force:
         try:
             old = json.loads((attached / "manifest.json").read_text(encoding="utf-8"))
-            if (old.get("format") == "devzonex.strata-model-cache.v1"
+            if (old.get("format") == "devzonex.vllm-model-cache.v1"
                     and old.get("model") == {"family": family, "variant": variant}):
                 old_entries = old.get("files", [])
                 cache_matches = bool(old_entries)
@@ -979,7 +1412,7 @@ def upload_model_cache(data_dir: Path, username: str, slug: str, family: str, va
     if not files:
         raise RuntimeError("No model/packs/mtp files found under " + str(data_dir) + ".")
     sizes = {p.relative_to(data_dir).as_posix(): p.stat().st_size for p in files}
-    stage = WORKING / "strata-model-dataset-stage"
+    stage = WORKING / "vllm-model-dataset-stage"
     _clean_stage(stage)
     entries = []
     for number, path in enumerate(files, 1):
@@ -988,27 +1421,65 @@ def upload_model_cache(data_dir: Path, username: str, slug: str, family: str, va
         # Resolve input-mount symlinks so the Kaggle CLI sees the underlying file.
         (stage / name).symlink_to(path.resolve())
         entries.append({"dataset_name": name, "relative_path": relative, "size": sizes[relative]})
-    manifest = {"format": "devzonex.strata-model-cache.v1",
+    manifest = {"format": "devzonex.vllm-model-cache.v1",
                 "model": {"family": family, "variant": variant}, "files": entries}
     (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    _write_dataset_metadata(stage, username, slug, "DevZoneX Strata Model Cache",
-                            f"Personal private cache for Strata-supported {family}/{variant} model data.")
+    _write_dataset_metadata(stage, username, slug, "DevZoneX vLLM Model Cache",
+                            f"Personal private cache for vLLM-supported {family}/{variant} model data.")
     total = sum(item["size"] for item in entries)
     log(f"Preparing {len(entries)} model files ({total / (1024**3):.2f} GiB) for private upload.")
-    _upload_create_or_version(stage, username, slug, env, f"Update Strata model cache: {family}/{variant}")
+    _upload_create_or_version(stage, username, slug, env, f"Update vLLM model cache: {family}/{variant}")
     return True
 
 
 
 def upload_runtime_cache(username: str, slug: str, env: dict[str, str], force: bool = False) -> bool:
-    if not (STRATA_ROOT / "terminal").exists() or not (STRATA_ROOT / "components").exists():
+    """Save portable runtime metadata separately from model weights."""
+    try:
+        import torch
+        torch_version, cuda_version = torch.__version__, torch.version.cuda
+    except Exception:
+        torch_version, cuda_version = None, None
+    try:
+        vllm_version = importlib.metadata.version("vllm")
+    except importlib.metadata.PackageNotFoundError:
+        vllm_version = None
+    cloudflared_cmd = shutil.which("cloudflared")
+    cloudflared_version = None
+    if cloudflared_cmd:
+        v = subprocess.run([cloudflared_cmd, "--version"], text=True, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=30, check=False)
+        cloudflared_version = (v.stdout or "").strip()
+    meta = {"format": RUNTIME_CACHE_FORMAT, "python": platform.python_version(), "machine": platform.machine(),
+            "torch": torch_version, "cuda": cuda_version, "vllm": vllm_version,
+            "gpu_names": _gpu_names(), "cloudflared_version": cloudflared_version}
+    stage = WORKING / "vllm-runtime-dataset-stage"
+    _clean_stage(stage)
+    (stage / "runtime-manifest.json").write_text(json.dumps(meta, indent=2) + "\\n", encoding="utf-8")
+    if cloudflared_cmd:
+        shutil.copy2(Path(cloudflared_cmd).resolve(), stage / "cloudflared")
+        (stage / "cloudflared").chmod(0o755)
+    _write_dataset_metadata(stage, username, slug, "Private vLLM Environment Cache",
+                            "Environment metadata and optional cloudflared binary; vLLM wheels are rebuilt for each CUDA runtime.")
+    attached = find_attached_dataset(username, slug, "runtime-manifest.json")
+    if attached and not force:
+        try:
+            old = json.loads((attached / "runtime-manifest.json").read_text(encoding="utf-8"))
+            if old == meta:
+                log("Environment cache matches; skipping duplicate upload.")
+                return False
+        except Exception:
+            pass
+    _upload_create_or_version(stage, username, slug, env, "Update vLLM environment cache")
+    return True
+    if not (VLLM_ROOT / "terminal").exists() or not (VLLM_ROOT / "components").exists():
         log("Runtime upload skipped: terminal/components directory missing.")
         return False
-    attached = find_attached_dataset(username, slug, "strata-runtime-cache.bin")
-    version = subprocess.run(["strata", "--version"], text=True, stdout=subprocess.PIPE,
+    attached = find_attached_dataset(username, slug, "vllm-runtime-cache.bin")
+    version = subprocess.run(["vllm", "--version"], text=True, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, timeout=60, check=False).stdout.strip()
     hw = hardware_summary()
-    engine_dirs = sorted(p.name for p in (STRATA_ROOT / "components" / "engine").glob("*") if p.is_dir())
+    engine_dirs = sorted(p.name for p in (VLLM_ROOT / "components" / "engine").glob("*") if p.is_dir())
     cloudflared_cmd = shutil.which("cloudflared")
     cloudflared_version = None
     if cloudflared_cmd:
@@ -1018,41 +1489,50 @@ def upload_runtime_cache(username: str, slug: str, env: dict[str, str], force: b
     if attached and not force:
         try:
             old = json.loads((attached / "runtime-manifest.json").read_text(encoding="utf-8"))
-            if (old.get("strata_version") == version and old.get("machine") == hw["machine"]
+            if (old.get("vllm_version") == version and old.get("machine") == hw["machine"]
                     and old.get("gpu_names") == hw["gpu_names"] and old.get("engine_dirs", []) == engine_dirs
                     and old.get("cloudflared_version") == cloudflared_version):
                 log("Runtime dataset matches installed terminal/engine; skipping upload.")
                 return False
         except Exception:
             pass
-    stage = WORKING / "strata-runtime-dataset-stage"
+    stage = WORKING / "vllm-runtime-dataset-stage"
     _clean_stage(stage)
-    archive = stage / "strata-runtime-cache.bin"
-    log("Packaging Strata terminal and engine cache (model data remains separate)…")
+    archive = stage / "vllm-runtime-cache.bin"
+    log("Packaging vLLM terminal and engine cache (model data remains separate)…")
     with tarfile.open(archive, "w:") as tf:
-        tf.add(STRATA_ROOT / "terminal", arcname="terminal", recursive=True)
-        tf.add(STRATA_ROOT / "components", arcname="components", recursive=True)
+        tf.add(VLLM_ROOT / "terminal", arcname="terminal", recursive=True)
+        tf.add(VLLM_ROOT / "components", arcname="components", recursive=True)
         if cloudflared_cmd:
             tf.add(Path(cloudflared_cmd).resolve(), arcname="tools/cloudflared", recursive=False)
-    (stage / "strata-runtime-cache.bin.sha256").write_text(
-        _sha256(archive) + "  strata-runtime-cache.bin\n", encoding="utf-8")
-    meta = {"format": "devzonex.strata-runtime-cache.v1", "strata_version": version,
+    (stage / "vllm-runtime-cache.bin.sha256").write_text(
+        _sha256(archive) + "  vllm-runtime-cache.bin\n", encoding="utf-8")
+    meta = {"format": "devzonex.vllm-runtime-cache.v1", "vllm_version": version,
             **hw, "engine_dirs": engine_dirs, "cloudflared_version": cloudflared_version,
             "contents": ["terminal", "components", "tools/cloudflared (if present)"]}
     (stage / "runtime-manifest.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-    _write_dataset_metadata(stage, username, slug, "DevZoneX Strata Runtime Cache",
-                            "Private runtime cache for Strata terminal and engine components.")
+    _write_dataset_metadata(stage, username, slug, "DevZoneX vLLM Runtime Cache",
+                            "Private runtime cache for vLLM terminal and engine components.")
     log(f"Runtime archive size: {archive.stat().st_size / (1024**3):.2f} GiB.")
-    _upload_create_or_version(stage, username, slug, env, "Update Strata terminal and engine cache")
+    _upload_create_or_version(stage, username, slug, env, "Update vLLM terminal and engine cache")
     return True
 
 
 def opencode_config_snippet(public_url: str, model_id: str,
+                            provider_package: str = "@ai-sdk/openai-compatible") -> str:
+    provider = {"npm": provider_package, "name": "Kaggle vLLM",
+                "options": {"baseURL": public_url.rstrip("/") + "/v1",
+                            "apiKey": "{env:VLLM_API_KEY}"},
+                "models": {model_id: {"name": model_id,
+                                      "modalities": {"input": ["text"], "output": ["text"]},
+                                      "limit": {"context": 65536, "output": 8192}}}}
+    return json.dumps({"$schema": "https://opencode.ai/config.json",
+                       "provider": {"vllm-kaggle": provider}}, indent=2)
                             provider_package: str = "@opencode/ai/providers/openai-compatible") -> str:
     provider = {
-        "name": "Strata Kaggle", "package": provider_package,
+        "name": "vLLM Kaggle", "package": provider_package,
         "settings": {"baseURL": public_url.rstrip("/") + "/v1",
-                     "apiKey": "{file:~/.config/opencode/strata-key.txt}",
+                     "apiKey": "{file:~/.config/opencode/vllm-key.txt}",
                      "encoding": "none", "timeout": 600000, "headerTimeout": 120000,
                      "chunkTimeout": 300000},
         "models": {model_id: {"name": model_id, "modelID": model_id,
@@ -1060,4 +1540,4 @@ def opencode_config_snippet(public_url: str, model_id: str,
                               "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
                               "limit": {"context": 32768, "output": 8192}}},
     }
-    return json.dumps({"strata": provider}, indent=2)
+    return json.dumps({"vllm": provider}, indent=2)
