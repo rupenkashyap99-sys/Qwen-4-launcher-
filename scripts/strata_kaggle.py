@@ -15,28 +15,27 @@ import subprocess
 import sys
 import time
 import secrets
-import importlib.metadata
 from pathlib import Path, PurePosixPath
-from itertools import combinations
 from typing import Any, Callable
 
 WORKING = Path("/kaggle/working")
+OLLAMA_LOG = WORKING / "ollama-server.log"
+_PUBLIC_PROXY_SERVER = None
+_PUBLIC_PROXY_PORT = None
+_CLOUDFLARED_PROCESS = None
+_OLLAMA_TOTAL_OUTPUT_TOKENS = 0
 INPUT_ROOT = Path("/kaggle/input/datasets")
-VLLM_LOG = WORKING / "ollama-server.log"
 API_KEY_FILE = Path("/tmp/ollama_api_key")
 MODEL_CACHE_FORMAT = "ollama.model-store.v1"
 RUNTIME_CACHE_FORMAT = "ollama.environment-cache.v1"
 CLOUDFLARED_BIN = Path("/root/.local/bin/cloudflared")
-LAST_SELECTED_GPU_IDS: list[int] = []
-
-
 def log(message: str) -> None:
     print("[Ollama Kaggle] " + redact(str(message)), flush=True)
 
 def redact(text: str) -> str:
     text = re.sub(r"(?i)(authorization\s*:\s*bearer\s+)\S+", r"\1<redacted>", text)
     text = re.sub(r"(?i)(KAGGLE_API_TOKEN\s*=\s*)\S+", r"\1<redacted>", text)
-    text = re.sub(r"(?i)(VLLM_API_KEY|OLLAMA_API_KEY)(\s*=\s*)\S+", r"\1\2<redacted>", text)
+    text = re.sub(r"(?i)(OLLAMA_API_KEY)(\s*=\s*)\S+", r"\1\2<redacted>", text)
     text = re.sub(r"(?i)(--api-key\s+)\S+", r"\1<redacted>", text)
     return text
 
@@ -69,7 +68,7 @@ def kaggle_env(username: str, secret_name: str = "KAGGLE_API_TOKEN") -> dict[str
     if not token:
         raise RuntimeError("Kaggle Secret " + secret_name + " is empty.")
     # Keep credentials outside the saved notebook workspace and never print the token.
-    home = Path("/tmp/vllm-kaggle-home")
+    home = Path("/tmp/ollama-kaggle-home")
     config = home / ".kaggle"
     config.mkdir(parents=True, exist_ok=True)
     token_path = config / "access_token"
@@ -202,7 +201,7 @@ def run_streaming(command: list[str], *, check: bool = True, timeout: int | None
                                 change = f", +{delta / (1024**2):.1f} MiB since last check"
                         details.append(f"{path}: {count} files, {size / (1024**3):.2f} GiB{change}")
                         previous_snapshots[label] = current
-                    print(f"[vLLM Kaggle] {heartbeat_label} still running ({int(now - (deadline - timeout)) if deadline and timeout else int(now - last_heartbeat)}s elapsed)."
+                    print(f"[Ollama Kaggle] {heartbeat_label} still running ({int(now - (deadline - timeout)) if deadline and timeout else int(now - last_heartbeat)}s elapsed)."
                           + (("\n  " + "\n  ".join(details)) if details else ""), flush=True)
                     last_heartbeat = now
                 continue
@@ -312,12 +311,12 @@ def restore_runtime_cache(owner: str, slug: str) -> bool:
     """Restore portable environment metadata and cloudflared, never GPU-specific Python binaries."""
     ds = find_attached_dataset(owner, slug, "runtime-manifest.json")
     if not ds:
-        log("No environment cache attached; vLLM will be installed for this runtime.")
+        log("No Ollama environment cache attached; Ollama will be installed for this runtime.")
         return False
     try:
         meta = json.loads((ds / "runtime-manifest.json").read_text(encoding="utf-8"))
     except Exception as exc:
-        raise RuntimeError("Cannot read vLLM environment-cache manifest.") from exc
+        raise RuntimeError("Cannot read Ollama environment-cache manifest.") from exc
     if meta.get("format") != RUNTIME_CACHE_FORMAT:
         log("Attached environment cache is incompatible; skipping restore.")
         return False
@@ -329,50 +328,9 @@ def restore_runtime_cache(owner: str, slug: str) -> bool:
         shutil.copy2(binary, CLOUDFLARED_BIN)
         CLOUDFLARED_BIN.chmod(0o755)
         log("Restored portable cloudflared binary.")
-    log("Environment metadata restored; vLLM will be installed/validated for this CUDA runtime.")
+    log("Environment metadata restored; Ollama will be installed/validated for this runtime.")
     return True
 
-def install_vllm_if_missing(env: dict[str, str] | None = None) -> str:
-    """Install and import-check vLLM against the active Kaggle PyTorch/CUDA/driver stack."""
-    try:
-        import torch
-    except Exception as exc:
-        raise RuntimeError("PyTorch is unavailable; select a Kaggle NVIDIA GPU runtime.") from exc
-    if not torch.cuda.is_available() or not torch.version.cuda:
-        raise RuntimeError("CUDA is unavailable in the active PyTorch build; enable a Kaggle NVIDIA GPU runtime.")
-    if not shutil.which("nvidia-smi"):
-        raise RuntimeError("nvidia-smi is unavailable; NVIDIA driver/runtime cannot be verified.")
-    driver = subprocess.run(
-        ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
-        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=False,
-    )
-    if driver.returncode or not (driver.stdout or "").strip():
-        raise RuntimeError("NVIDIA driver check failed: " + redact(driver.stderr or driver.stdout or "no driver details"))
-    if not shutil.which("uv"):
-        run_command([sys.executable, "-m", "pip", "install", "--quiet", "uv"], timeout=300, env=env)
-    from packaging.version import Version
-    try:
-        version = importlib.metadata.version("vllm")
-    except importlib.metadata.PackageNotFoundError:
-        version = ""
-    if not version or Version(version) < Version("0.19.0"):
-        run_streaming(["uv", "pip", "install", "--system", "--torch-backend=auto", "vllm>=0.19.0"],
-                      timeout=3600, env=env, heartbeat_interval=30, heartbeat_label="vLLM installation")
-        version = importlib.metadata.version("vllm")
-    if Version(version) < Version("0.19.0"):
-        raise RuntimeError("Installed vLLM " + version + " is older than required 0.19.0.")
-    try:
-        import vllm
-    except Exception as exc:
-        raise RuntimeError(
-            "vLLM is installed but cannot import with this Kaggle PyTorch/CUDA/driver stack. "
-            "Inspect the original import error; do not replace PyTorch blindly."
-        ) from exc
-    if not torch.cuda.is_available():
-        raise RuntimeError("vLLM import completed but CUDA is unavailable.")
-    log("Verified vLLM " + version + " / PyTorch " + str(torch.__version__)
-        + " / CUDA " + str(torch.version.cuda) + " / NVIDIA driver " + driver.stdout.strip().splitlines()[0])
-    return version
 
 def _copy_verified(
     src: Path,
@@ -418,285 +376,21 @@ def _copy_verified(
     return expected, True
 
 
-def restore_model_cache(owner: str, slug: str, data_dir: Path, workers: int = 8,
-                        family: str | None = None, variant: str | None = None,
-                        restore_mode: str = "copy", model_id: str | None = None) -> bool:
-    """Restore a private Hugging Face snapshot with manifest, size and SHA-256 validation."""
-    if restore_mode not in {"copy", "symlink"}:
-        raise ValueError("restore_mode must be 'copy' or 'symlink'.")
-    ds = find_attached_dataset(owner, slug, "manifest.json")
-    if not ds:
-        log("Model cache not attached; Hugging Face will download the selected checkpoint.")
-        return False
-    try:
-        manifest = json.loads((ds / "manifest.json").read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise RuntimeError("Cannot read Hugging Face cache manifest.") from exc
-    if manifest.get("format") != MODEL_CACHE_FORMAT:
-        log("Attached dataset is not a vLLM Hugging Face model cache; skipping.")
-        return False
-    if model_id and manifest.get("model_id") != model_id:
-        raise RuntimeError("Attached model cache does not match MODEL_ID.")
-    entries = manifest.get("files", [])
-    if not entries:
-        raise RuntimeError("Model cache manifest is empty.")
-    data_dir.mkdir(parents=True, exist_ok=True)
-    validated = []
-    for item in entries:
-        rel = PurePosixPath(item["relative_path"])
-        if rel.is_absolute() or ".." in rel.parts:
-            raise RuntimeError("Unsafe model-cache path: " + str(rel))
-        source = ds / item["dataset_name"]
-        size = int(item["size"])
-        if not source.is_file() or source.stat().st_size != size:
-            raise RuntimeError("Model cache file missing or size mismatch: " + item["dataset_name"])
-        if item.get("sha256") and _sha256(source) != item["sha256"]:
-            raise RuntimeError("Model cache SHA-256 mismatch: " + item["dataset_name"])
-        validated.append((source, data_dir.joinpath(*rel.parts), size))
-    if restore_mode == "symlink":
-        for source, target, size in validated:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if target.is_symlink() and target.resolve() == source.resolve():
-                continue
-            if target.is_symlink():
-                target.unlink()
-            elif target.exists():
-                if target.is_file() and target.stat().st_size == size and _sha256(target) == _sha256(source):
-                    continue
-                if target.is_file():
-                    target.unlink()
-                else:
-                    raise RuntimeError("Restore target contains unexpected content: " + str(target))
-            target.symlink_to(source.resolve())
-        log("Model cache restored using symlinks.")
-        return True
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futures = [pool.submit(_copy_verified, source, target) for source, target, _ in validated]
-        for future in concurrent.futures.as_completed(futures):
-            future.result()
-    log("Hugging Face model snapshot restored and size-verified.")
-    return True
-
-def _cached_model_path(data_dir: Path, family: str = "", variant: str = "") -> Path | None:
-    """Return a complete HF snapshot, not just a directory with tokenizer metadata."""
-    if not (data_dir / "config.json").is_file() or not (data_dir / "tokenizer_config.json").is_file():
-        return None
-    if not any((data_dir / name).is_file() for name in ("tokenizer.json", "tokenizer.model")):
-        return None
-    weights = [path for path in data_dir.glob("*.safetensors") if path.is_file()]
-    if not weights or sum(path.stat().st_size for path in weights) < 1024**3:
-        return None
-    return data_dir
-
-def _model_source_args(data_dir: Path, family: str = "", variant: str = "") -> list[str]:
-    cached = _cached_model_path(data_dir, family, variant)
-    return [str(cached)] if cached else []
-
-def verify_model_config(model_path: Path, model_id: str, max_model_len: int,
-                        quantization: str = "compressed-tensors") -> dict[str, Any]:
-    config_file, tokenizer_file = model_path / "config.json", model_path / "tokenizer_config.json"
-    if not config_file.is_file() or not tokenizer_file.is_file():
-        raise RuntimeError("Checkpoint incomplete: config.json and tokenizer_config.json are required.")
-    config = json.loads(config_file.read_text(encoding="utf-8"))
-    supported_model_types = {"qwen3_5_text", "qwen3_5"}
-    supported_architectures = {"Qwen3_5ForCausalLM", "Qwen3_5ForConditionalGeneration"}
-    architectures = set(config.get("architectures", []))
-    if config.get("model_type") not in supported_model_types or not architectures.intersection(supported_architectures):
-        raise RuntimeError("Unsupported Qwen3.8 text checkpoint architecture: "
-                           + str(config.get("model_type")) + " / " + str(config.get("architectures")))
-    text_cfg = config.get("text_config", {})
-    native_context = int(text_cfg.get("max_position_embeddings", config.get("max_position_embeddings", 0)))
-    if native_context and max_model_len > native_context:
-        raise RuntimeError(f"Requested {max_model_len} tokens exceeds native context {native_context}.")
-    declared = config.get("quantization_config", {}).get("quant_method")
-    if quantization and declared != quantization:
-        raise RuntimeError(f"Checkpoint declares {declared} quantization, not {quantization}.")
-    if not any((model_path / name).is_file() for name in ("tokenizer.json", "tokenizer.model")):
-        raise RuntimeError("Checkpoint tokenizer files are missing.")
-    weight_files = list(model_path.glob("*.safetensors"))
-    if not weight_files or sum(path.stat().st_size for path in weight_files) < 1024**3:
-        raise RuntimeError("Checkpoint safetensors are missing or unexpectedly small; refusing incomplete model launch.")
-    weight_bytes = sum(path.stat().st_size for path in weight_files)
-    return {"model_id": model_id, "architecture": config["architectures"][0],
-            "model_type": config["model_type"], "native_context": native_context,
-            "quantization": declared or "none", "weight_size_gb": round(weight_bytes / (1024**3), 2)}
 
 
-def download_model(model_id: str, model_cache_dir: Path, revision: str = "main") -> Path:
-    from huggingface_hub import snapshot_download
-    model_cache_dir.mkdir(parents=True, exist_ok=True)
-    if not _cached_model_path(model_cache_dir):
-        log("Downloading Hugging Face checkpoint " + model_id + "; this is a large first download.")
-        snapshot_download(repo_id=model_id, revision=revision, local_dir=str(model_cache_dir))
-    else:
-        log("Reusing existing Hugging Face snapshot at " + str(model_cache_dir))
-    if not _cached_model_path(model_cache_dir):
-        raise RuntimeError("Download did not produce a complete Hugging Face snapshot.")
-    return model_cache_dir
 
 
-def validate_tensor_parallel(tensor_parallel_size: int, auto_tensor_parallel: bool,
-                             gpu_memory_utilization: float = 0.90,
-                             model_size_gb: float = 16.4) -> tuple[int, list[int]]:
-    """Choose a compatible GPU group by available VRAM, not by device enumeration order."""
-    inventory = _gpu_inventory()
-    if not inventory:
-        raise RuntimeError("No visible NVIDIA GPUs detected.")
-    if not 0.1 <= gpu_memory_utilization <= 0.98:
-        raise ValueError("GPU_MEMORY_UTILIZATION must be between 0.10 and 0.98.")
-    if model_size_gb <= 0:
-        raise ValueError("Model checkpoint size must be positive.")
-
-    def compatible(group: tuple[dict[str, Any], ...], tp: int) -> bool:
-        if any(not gpu.get("compute_capability")
-               or tuple(map(int, gpu["compute_capability"].split("."))) < (7, 5)
-               for gpu in group):
-            return False
-        required_mib = (model_size_gb * 1024 / tp) / gpu_memory_utilization * 1.20
-        return all(gpu.get("memory_free_mib", gpu["memory_total_mib"]) >= required_mib
-                   for gpu in group)
-
-    if auto_tensor_parallel:
-        selected = None
-        selected_group = None
-        for tp in (1, 2, 4, 8):
-            candidates = [group for group in combinations(inventory, tp) if compatible(group, tp)]
-            if candidates:
-                # Prefer the most balanced group with the greatest free-memory headroom.
-                selected_group = max(
-                    candidates,
-                    key=lambda group: (
-                        min(gpu.get("memory_free_mib", gpu["memory_total_mib"]) for gpu in group),
-                        sum(gpu.get("memory_free_mib", gpu["memory_total_mib"]) for gpu in group),
-                    ),
-                )
-                selected = tp
-                break
-        if selected is None or selected_group is None:
-            details = [
-                f"GPU {gpu['index']} {gpu['name']}: "
-                f"{gpu.get('memory_free_mib', gpu['memory_total_mib']) / 1024:.1f} GiB free, "
-                f"SM {gpu.get('compute_capability')}"
-                for gpu in inventory
-            ]
-            raise RuntimeError(
-                "No TP size among 1/2/4/8 has enough compatible GPU VRAM for the selected INT4 checkpoint "
-                "and runtime headroom. Detected devices: " + "; ".join(details)
-            )
-    else:
-        if tensor_parallel_size not in (1, 2, 4, 8):
-            raise ValueError("TENSOR_PARALLEL_SIZE must be 1, 2, 4, or 8.")
-        selected = tensor_parallel_size
-        candidates = [group for group in combinations(inventory, selected) if compatible(group, selected)]
-        if not candidates:
-            raise RuntimeError(
-                f"Requested TP={selected} has no compatible GPU combination with enough free VRAM; "
-                "no fallback will be attempted."
-            )
-        selected_group = max(
-            candidates,
-            key=lambda group: (
-                min(gpu.get("memory_free_mib", gpu["memory_total_mib"]) for gpu in group),
-                sum(gpu.get("memory_free_mib", gpu["memory_total_mib"]) for gpu in group),
-            ),
-        )
-
-    indices = [gpu["index"] for gpu in selected_group]
-    log(f"Selected TP={selected}, GPU IDs={indices}")
-    for gpu in inventory:
-        log(f"GPU {gpu['index']}: {gpu['name']} | {gpu['memory_total_mib']/1024:.1f} GiB total | "
-            f"{gpu.get('memory_free_mib', gpu['memory_total_mib'])/1024:.1f} GiB free | "
-            f"SM {gpu['compute_capability']}")
-    return selected, indices
 
 
-def run_plan(model_id: str, model_path: Path, max_model_len: int,
-             tensor_parallel_size: int, auto_tensor_parallel: bool,
-             gpu_memory_utilization: float, max_num_seqs: int,
-             quantization: str = "compressed-tensors") -> str:
-    if max_num_seqs < 1:
-        raise ValueError("MAX_NUM_SEQS must be >= 1.")
-    info = verify_model_config(model_path, model_id, max_model_len, quantization)
-    tp, gpu_ids = validate_tensor_parallel(tensor_parallel_size, auto_tensor_parallel, gpu_memory_utilization, info["weight_size_gb"])
-    return json.dumps({"engine": "vLLM", "version_requirement": ">=0.19.0", **info,
-                       "tensor_parallel_size": tp, "gpu_ids": gpu_ids, "max_model_len": max_model_len,
-                       "gpu_memory_utilization": gpu_memory_utilization, "max_num_seqs": max_num_seqs,
-                       "quantization": quantization}, indent=2)
-
-def ensure_api_key(value: str | None = None) -> str:
-    key = (value or os.environ.get("VLLM_API_KEY") or "").strip() or secrets.token_urlsafe(32)
-    API_KEY_FILE.write_text(key + "\n", encoding="utf-8")
-    API_KEY_FILE.chmod(0o600)
-    os.environ["VLLM_API_KEY"] = key
-    return key
 
 
-def stop_vllm_server() -> None:
-    global _PUBLIC_PROXY_SERVER, _CLOUDFLARED_PROCESS
-    process = globals().get("_VLLM_PROCESS")
-    if process is not None and process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=10)
-        log("vLLM server stopped.")
-    tunnel = globals().get("_CLOUDFLARED_PROCESS")
-    if tunnel is not None and tunnel.poll() is None:
-        tunnel.terminate()
-        try:
-            tunnel.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            tunnel.kill()
-            tunnel.wait(timeout=5)
-        log("Cloudflare Quick Tunnel stopped.")
-    if _PUBLIC_PROXY_SERVER is not None:
-        _PUBLIC_PROXY_SERVER.shutdown()
-        _PUBLIC_PROXY_SERVER.server_close()
-        _PUBLIC_PROXY_SERVER = None
-        globals()["_PUBLIC_PROXY_PORT"] = None
-        log("Public API gateway stopped.")
 
 
-def launch_vllm(model_id: str, model_path: Path, max_model_len: int,
-                tensor_parallel_size: int, auto_tensor_parallel: bool,
-                gpu_memory_utilization: float, max_num_seqs: int,
-                quantization: str, api_port: int, api_key: str) -> str:
-    global _VLLM_PROCESS, LAST_SELECTED_GPU_IDS
-    if not model_id or not str(model_id).strip():
-        raise ValueError("MODEL_ID must be a non-empty Hugging Face repository ID or local model label.")
-    if int(max_model_len) < 1:
-        raise ValueError("MAX_MODEL_LEN must be >= 1.")
-    if int(max_num_seqs) < 1:
-        raise ValueError("MAX_NUM_SEQS must be >= 1.")
-    if not api_key or not str(api_key).strip():
-        raise ValueError("A non-empty API key is required before starting vLLM.")
-    info = verify_model_config(model_path, model_id, max_model_len, quantization)
-    tp, gpu_ids = validate_tensor_parallel(tensor_parallel_size, auto_tensor_parallel, gpu_memory_utilization, info["weight_size_gb"])
-    LAST_SELECTED_GPU_IDS = list(gpu_ids)
-    if not 1 <= int(api_port) <= 65535:
-        raise ValueError("API_PORT must be between 1 and 65535.")
-    command = ["vllm", "serve", str(model_path), "--served-model-name", model_id, "--host", "127.0.0.1", "--port", str(api_port),
-               "--tensor-parallel-size", str(tp), "--max-model-len", str(max_model_len),
-               "--gpu-memory-utilization", str(gpu_memory_utilization), "--max-num-seqs", str(max_num_seqs),
-               "--dtype", "half", "--enforce-eager", "--quantization", quantization,
-               "--reasoning-parser", "qwen3", "--enable-auto-tool-choice",
-               "--tool-call-parser", "qwen3_coder", "--disable-log-requests"]
-    env = os.environ.copy()
-    env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, gpu_ids))
-    # vLLM reads VLLM_API_KEY directly; never place the secret in process arguments.
-    env["VLLM_API_KEY"] = api_key
-    VLLM_LOG.parent.mkdir(parents=True, exist_ok=True)
-    with VLLM_LOG.open("w", encoding="utf-8") as log_file:
-        _VLLM_PROCESS = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT,
-                                         stdin=subprocess.DEVNULL, env=env, start_new_session=True, text=True)
-    log(f"Started vLLM PID {_VLLM_PROCESS.pid}; logs: {VLLM_LOG}; API key redacted.")
-    return str(VLLM_LOG)
 
-def last_selected_gpu_ids() -> list[int]:
-    """Return the physical GPU IDs selected by the most recent vLLM launch."""
-    return list(LAST_SELECTED_GPU_IDS)
+
+
+
+
 
 
 def install_cloudflared_if_missing() -> None:
@@ -723,61 +417,9 @@ def install_cloudflared_if_missing() -> None:
     CLOUDFLARED_BIN.chmod(0o755)
     run_command([str(CLOUDFLARED_BIN), "--version"], timeout=60)
 
-def _read_key() -> str:
-    key = os.environ.get("VLLM_API_KEY", "").strip()
-    if not key and API_KEY_FILE.is_file():
-        key = API_KEY_FILE.read_text(encoding="utf-8").strip()
-    if not key:
-        raise RuntimeError("vLLM API key is unavailable; run ensure_api_key().")
-    return key
-
-def wait_health(timeout_seconds: int = 900, api_port: int = 8000,
-                expected_model: str | None = None) -> dict[str, Any]:
-    import requests
-    base, headers = f"http://127.0.0.1:{api_port}", {"Authorization": "Bearer " + _read_key()}
-    deadline, last = time.time() + timeout_seconds, "no response"
-    while time.time() < deadline:
-        process = globals().get("_VLLM_PROCESS")
-        if process is not None and process.poll() is not None:
-            tail = VLLM_LOG.read_text(encoding="utf-8", errors="replace")[-4000:] if VLLM_LOG.exists() else ""
-            raise RuntimeError("vLLM exited during startup. Recent logs:\n" + redact(tail))
-        try:
-            health = requests.get(base + "/health", timeout=5)
-            if health.ok:
-                models = requests.get(base + "/v1/models", headers=headers, timeout=10)
-                ids = [x.get("id") for x in models.json().get("data", []) if isinstance(x, dict)] if models.ok else []
-                if expected_model and expected_model not in ids:
-                    last = "expected model not listed: " + str(ids)
-                elif ids:
-                    log("vLLM loaded model: " + ", ".join(ids))
-                    return {"status": "ok", "loaded": True, "model": ids[0], "models": ids}
-                else:
-                    last = "authenticated /v1/models not ready (HTTP " + str(models.status_code) + ")"
-            else:
-                last = "health HTTP " + str(health.status_code)
-        except Exception as exc:
-            last = str(exc)
-        time.sleep(5)
-    raise TimeoutError("vLLM did not become healthy; last result: " + last)
 
 
-def verify_local_api_auth(api_port: int = 8000, expected_model: str | None = None) -> dict[str, Any]:
-    """Require unauthenticated local API rejection before any public tunnel is created."""
-    import requests
-    base = f"http://127.0.0.1:{api_port}"
-    unauth = requests.get(base + "/v1/models", timeout=10)
-    if unauth.status_code not in (401, 403):
-        raise RuntimeError("Local unauthenticated /v1/models returned HTTP " + str(unauth.status_code) + "; refusing to expose the server.")
-    response = requests.get(base + "/v1/models",
-                            headers={"Authorization": "Bearer " + _read_key()}, timeout=15)
-    if not response.ok:
-        raise RuntimeError("Local authenticated /v1/models failed: HTTP " + str(response.status_code))
-    model_ids = [row.get("id") for row in response.json().get("data", []) if isinstance(row, dict)]
-    if expected_model and expected_model not in model_ids:
-        raise RuntimeError("Local vLLM server does not advertise expected model " + expected_model)
-    log("Local API authentication verified; unauthenticated requests are rejected.")
-    return {"unauthenticated_status": unauth.status_code, "authenticated_status": response.status_code,
-            "models": model_ids}
+
 
 def _extract_tunnel_url(text: str) -> str | None:
     match = re.search(r"https://[A-Za-z0-9-]+\.trycloudflare\.com", text)
@@ -785,21 +427,6 @@ def _extract_tunnel_url(text: str) -> str | None:
 
 
 
-def _public_path_allowed(path: str) -> bool:
-    """Allow only canonical vLLM OpenAI API paths and the non-sensitive health check."""
-    from urllib.parse import unquote, urlsplit
-    raw_path = urlsplit(path).path
-    # Reject encoded separators and backslashes instead of allowing path-normalization
-    # differences between this gateway, the HTTP client and the upstream ASGI server.
-    lowered = raw_path.lower()
-    if "%2f" in lowered or "%5c" in lowered or "\\\\" in raw_path:
-        return False
-    decoded = unquote(raw_path)
-    if "\\\\" in decoded or any(part in {".", ".."} for part in decoded.split("/")):
-        return False
-    clean_path = "/" + "/".join(part for part in decoded.split("/") if part)
-    return (clean_path in {"/", "/dashboard", "/dashboard/login", "/dashboard/status", "/dashboard/chat", "/health", "/v1"}
-            or clean_path.startswith("/v1/"))
 
 
 
@@ -809,30 +436,10 @@ _DASHBOARD_TPS_SNAPSHOTS: dict[str, tuple[float, float]] = {}
 _DASHBOARD_TPS_LOCK = threading.Lock()
 
 
-def _dashboard_generation_tps(session_token: str, metrics: dict[str, Any],
-                              now: float | None = None) -> float | None:
-    """Calculate measured aggregate output tokens/sec from Prometheus counter deltas."""
-    counters = [float(value) for name, value in metrics.items()
-                if name.endswith("generation_tokens_total")]
-    if not counters:
-        return None
-    total = sum(counters)
-    sampled_at = time.monotonic() if now is None else float(now)
-    key = session_token or "__default__"
-    with _DASHBOARD_TPS_LOCK:
-        previous = _DASHBOARD_TPS_SNAPSHOTS.get(key)
-        _DASHBOARD_TPS_SNAPSHOTS[key] = (sampled_at, total)
-    if previous is None:
-        return None
-    elapsed = sampled_at - previous[0]
-    delta = total - previous[1]
-    if elapsed <= 0 or delta < 0:
-        return None
-    return delta / elapsed
 
 _DASHBOARD_HTML = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Qwen vLLM Dashboard</title>
+<title>Qwen Ollama Dashboard</title>
 <style>
 :root{color-scheme:dark;--bg:#0b1020;--panel:#141c30;--line:#26334d;--muted:#9aa9c2;--green:#71e0a1;--blue:#82b5ff}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 10% 0,#18294a 0,transparent 35%),var(--bg);color:#eef4ff;font:15px system-ui,-apple-system,Segoe UI,sans-serif}
@@ -851,7 +458,7 @@ input,textarea{width:100%}button{cursor:pointer;background:#236b52;border-color:
 </style></head><body><main>
 <header class="top"><div><h1>Qwen Ollama Control Center</h1><div class="sub">Kaggle GPU · Live inference · Private dashboard</div></div><span class="pill" id="connection">LOCKED</span></header>
 <section class="panel login" id="login">
-<h2>Dashboard sign in</h2><p class="muted">Enter the vLLM API key printed by the final Kaggle notebook cell. The key is verified server-side and is not saved in this browser.</p>
+<h2>Dashboard sign in</h2><p class="muted">Enter the Ollama API key printed by the final Kaggle notebook cell. The key is verified server-side and is not saved in this browser.</p>
 <form id="loginform"><input id="apikey" type="password" autocomplete="off" placeholder="Paste Kaggle Ollama API key" required><p id="loginerror" class="error"></p><button id="loginbtn" type="submit">Unlock dashboard</button></form>
 </section>
 <section id="app" class="hidden">
@@ -859,16 +466,17 @@ input,textarea{width:100%}button{cursor:pointer;background:#236b52;border-color:
 <div class="metric"><small>SERVER</small><strong id="server">—</strong><small>Ollama health</small></div>
 <div class="metric"><small>MODEL</small><strong id="model" style="font-size:15px;overflow-wrap:anywhere">—</strong><small>Loaded model ID</small></div>
 <div class="metric"><small>GPU COUNT</small><strong id="gpucount">—</strong><small>Visible NVIDIA GPUs</small></div>
-<div class="metric"><small>OUTPUT TOKENS</small><strong id="tokens">—</strong><small>Latest chat response</small></div>
- <div class="metric"><small>LATEST OUTPUT SPEED</small><strong id="tps">Sampling…</strong><small>Measured from latest Ollama chat response</small></div>
-<div class="metric"><small>LOADED MODELS</small><strong id="running">—</strong><small>Ollama model processes</small></div>
-<div class="metric"><small>WAITING REQUESTS</small><strong id="waiting">—</strong><small>Queue metrics not exposed</small></div>
+<div class="metric"><small>OUTPUT TOKENS</small><strong id="tokens">—</strong><small>Generated tokens total</small></div>
+<div class="metric"><small>CONTEXT WINDOW</small><strong id="context">65,536</strong><small>Configured tokens</small></div>
+ <div class="metric"><small>LATEST OUTPUT SPEED</small><strong id="tps">Unavailable</strong><small>Measured from latest Ollama chat response</small></div>
+<div class="metric"><small>LOADED MODELS</small><strong id="running">—</strong><small>Ollama /api/ps</small></div>
+<div class="metric"><small>REQUEST QUEUE</small><strong id="waiting">Unavailable</strong><small>Not exposed by Ollama API</small></div>
 </div>
 <section class="panel"><div class="top"><h2>GPU monitoring</h2><span class="muted" id="updated">Waiting for metrics…</span></div><div id="gpus"></div></section>
 <section class="panel"><div class="top"><h2>Model chat</h2><span class="pill">Authenticated</span></div>
 <div id="chatlog"><div class="msg assistant">Dashboard connected. Send a message to your Kaggle-hosted model.</div></div>
 <form id="chatform" class="chatrow"><textarea id="prompt" placeholder="Message your Qwen model…" required></textarea><button id="send" type="submit">Send</button></form>
-<p class="muted">Chat requests are sent through the authenticated server gateway. Your API key is never placed in chat requests from this page.</p>
+<p id="requestmetrics" class="muted">Request timing and token metrics appear after a completed response.</p><p class="muted">Chat streams through the authenticated gateway. Your API key is never placed in model requests from this page.</p>
 </section>
 </section></main>
 <script>
@@ -877,8 +485,8 @@ const $=id=>document.getElementById(id);
 function message(role,text){const el=document.createElement('div');el.className='msg '+role;el.textContent=text;$('chatlog').appendChild(el);$('chatlog').scrollTop=$('chatlog').scrollHeight;return el}
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','Authorization':'Bearer '+sessionToken},body:body?JSON.stringify(body):undefined,cache:'no-store'});const d=await r.json().catch(()=>({error:'Invalid server response'}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
 $('loginform').addEventListener('submit',async e=>{e.preventDefault();$('loginbtn').disabled=true;$('loginerror').textContent='Checking key…';try{const r=await fetch('/dashboard/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({api_key:$('apikey').value})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Invalid API key');sessionToken=d.token;$('apikey').value='';$('login').classList.add('hidden');$('app').classList.remove('hidden');$('connection').textContent='CONNECTED';$('connection').className='pill';await refresh();setInterval(refresh,5000)}catch(err){$('loginerror').textContent=err.message}finally{$('loginbtn').disabled=false}});
-async function refresh(){try{const d=await api('/dashboard/status');$('server').textContent=d.server?'ONLINE':'OFFLINE';$('server').className=d.server?'ok':'error';$('model').textContent=(d.models||[]).join(', ')||'Not detected';$('gpucount').textContent=(d.gpus||[]).length;$('tokens').textContent=d.metrics?.output_tokens??'—';const tps=d.metrics?.output_tokens_per_second;$('tps').textContent=Number.isFinite(tps)?tps.toFixed(1)+' tok/s':'Sampling…';$('running').textContent=d.running_models?.length??'—';$('waiting').textContent='—';$('updated').textContent='Updated '+new Date().toLocaleTimeString();$('gpus').replaceChildren();(d.gpus||[]).forEach(g=>{const box=document.createElement('div');box.className='gpu';const total=g.memory_total_mib||0,used=g.memory_used_mib||0,pct=total?Math.min(100,used/total*100):0;box.innerHTML='';const name=document.createElement('strong');name.textContent='GPU '+g.index+' · '+g.name;const info=document.createElement('div');info.className='muted';info.textContent=used+' / '+total+' MiB VRAM · '+g.utilization_percent+'% utilization · '+(g.temperature_c??'—')+'°C';const bar=document.createElement('div');bar.className='bar';const fill=document.createElement('i');fill.style.width=pct+'%';bar.appendChild(fill);box.append(name,info,bar);$('gpus').appendChild(box)})}catch(err){$('updated').textContent='Monitoring error: '+err.message}}
-$('chatform').addEventListener('submit',async e=>{e.preventDefault();const prompt=$('prompt').value.trim();if(!prompt)return;$('prompt').value='';message('user',prompt);const pending=message('assistant','Generating…');$('send').disabled=true;try{const d=await api('/dashboard/chat',{message:prompt,history:chatHistory});pending.textContent=d.response||'(No response)';chatHistory.push({role:'user',content:prompt},{role:'assistant',content:d.response||''});if(chatHistory.length>40)chatHistory=chatHistory.slice(-40)}catch(err){pending.textContent='Error: '+err.message;pending.className='msg assistant error'}finally{$('send').disabled=false}});
+async function refresh(){try{const d=await api('/dashboard/status');$('server').textContent=d.server?'ONLINE':'OFFLINE';$('server').className=d.server?'ok':'error';$('model').textContent=(d.models||[]).join(', ')||'Not detected';$('gpucount').textContent=(d.gpus||[]).length;$('tokens').textContent=d.metrics?.output_tokens_total??'—';$('context').textContent=Number(d.context_window||65536).toLocaleString();const tps=d.metrics?.output_tokens_per_second;$('tps').textContent=Number.isFinite(tps)?tps.toFixed(1)+' tok/s':'Unavailable';$('running').textContent=d.running_models?.length??'—';$('waiting').textContent='Unavailable';const m=d.metrics||{};const ttf=Number.isFinite(m.time_to_first_token_seconds)?m.time_to_first_token_seconds.toFixed(2)+'s':'Unavailable';const inp=Number.isFinite(m.input_tokens_per_second)?m.input_tokens_per_second.toFixed(1)+' tok/s':'Unavailable';const pd=Number.isFinite(m.prompt_eval_duration_ns)?(m.prompt_eval_duration_ns/1e9).toFixed(2)+'s':'Unavailable';const gd=Number.isFinite(m.eval_duration_ns)?(m.eval_duration_ns/1e9).toFixed(2)+'s':'Unavailable';$('requestmetrics').textContent='Last request: '+(m.request_status||'Unavailable')+' · TTFT '+ttf+' · Input '+inp+' · Prompt '+pd+' · Generation '+gd;$('updated').textContent='Updated '+new Date().toLocaleTimeString();$('gpus').replaceChildren();(d.gpus||[]).forEach(g=>{const box=document.createElement('div');box.className='gpu';const total=g.memory_total_mib||0,used=g.memory_used_mib||0,pct=total?Math.min(100,used/total*100):0;box.innerHTML='';const name=document.createElement('strong');name.textContent='GPU '+g.index+' · '+g.name;const info=document.createElement('div');info.className='muted';info.textContent=used+' / '+total+' MiB VRAM · '+g.utilization_percent+'% utilization · '+(g.temperature_c??'—')+'°C';const bar=document.createElement('div');bar.className='bar';const fill=document.createElement('i');fill.style.width=pct+'%';bar.appendChild(fill);box.append(name,info,bar);$('gpus').appendChild(box)})}catch(err){$('updated').textContent='Monitoring error: '+err.message}}
+$('chatform').addEventListener('submit',async e=>{e.preventDefault();const prompt=$('prompt').value.trim();if(!prompt)return;$('prompt').value='';message('user',prompt);const pending=message('assistant','Generating…');$('send').disabled=true;let answer='';try{const r=await fetch('/dashboard/chat',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+sessionToken},body:JSON.stringify({message:prompt,history:chatHistory}),cache:'no-store'});if(!r.ok){const d=await r.json().catch(()=>({error:'Chat request failed'}));throw new Error(d.error||('HTTP '+r.status))}const reader=r.body.getReader();const decoder=new TextDecoder();let buffer='';while(true){const part=await reader.read();if(part.done)break;buffer+=decoder.decode(part.value,{stream:true});const events=buffer.split('\n\n');buffer=events.pop();for(const event of events){const line=event.split('\n').find(x=>x.startsWith('data: '));if(!line)continue;const d=JSON.parse(line.slice(6));if(d.token){answer+=d.token;pending.textContent=answer;$('chatlog').scrollTop=$('chatlog').scrollHeight}if(d.error)throw new Error(d.error);if(d.done){answer=d.response||answer;pending.textContent=answer}}}if(!answer)throw new Error('Model returned an empty response');chatHistory.push({role:'user',content:prompt},{role:'assistant',content:answer});if(chatHistory.length>40)chatHistory=chatHistory.slice(-40);await refresh()}catch(err){pending.textContent='Error: '+err.message;pending.className='msg assistant error'}finally{$('send').disabled=false}});
 </script></body></html>"""
 
 
@@ -904,364 +512,8 @@ def _dashboard_session_valid(token: str) -> bool:
     return True
 
 
-def _dashboard_status(api_port: int = 8000, session_token: str = "") -> dict[str, Any]:
-    """Return real local hardware and vLLM metrics for an authenticated dashboard session."""
-    import requests
-    health = requests.get(f"http://127.0.0.1:{api_port}/health", timeout=8)
-    auth = {"Authorization": "Bearer " + _read_key()}
-    models_response = requests.get(f"http://127.0.0.1:{api_port}/v1/models", headers=auth, timeout=12)
-    models = [row.get("id") for row in models_response.json().get("data", [])
-              if isinstance(row, dict)] if models_response.ok else []
-    try:
-        metrics_result = read_vllm_metrics(api_port)
-        metrics = metrics_result.get("metrics", {})
-    except Exception:
-        metrics = {}
-    metrics["dashboard_generation_tokens_per_second"] = _dashboard_generation_tps(session_token, metrics)
-    hardware = hardware_summary()
-    return {"server": bool(health.ok and models), "models": models,
-            "gpus": hardware.get("gpus", []), "metrics": metrics,
-            "gpu_count": hardware.get("gpu_count", 0), "updated_at": time.time()}
 
 
-def _dashboard_chat(message: str, api_port: int = 8000, model: str | None = None,
-                    history: list[dict[str, str]] | None = None) -> str:
-    """Run a chat completion without returning the API key to the browser."""
-    import requests
-    if not isinstance(message, str) or not message.strip():
-        raise ValueError("Message cannot be empty.")
-    if len(message) > 20000:
-        raise ValueError("Message is too long (maximum 20,000 characters).")
-    messages = []
-    for item in (history or [])[-38:]:
-        if (isinstance(item, dict) and item.get("role") in {"user", "assistant"}
-                and isinstance(item.get("content"), str) and len(item["content"]) <= 20000):
-            messages.append({"role": item["role"], "content": item["content"]})
-    messages.append({"role": "user", "content": message})
-    headers = {"Authorization": "Bearer " + _read_key(), "Content-Type": "application/json"}
-    if not model:
-        models = requests.get(f"http://127.0.0.1:{api_port}/v1/models", headers=headers, timeout=15)
-        models.raise_for_status()
-        available = [row.get("id") for row in models.json().get("data", []) if isinstance(row, dict)]
-        if not available:
-            raise RuntimeError("vLLM has not advertised a loaded model.")
-        model = available[0]
-    response = requests.post(
-        f"http://127.0.0.1:{api_port}/v1/chat/completions", headers=headers,
-        json={"model": model, "messages": messages,
-              "max_tokens": 2048, "stream": False}, timeout=300,
-    )
-    if not response.ok:
-        raise RuntimeError("vLLM chat failed: HTTP " + str(response.status_code) + " " + redact(response.text[:600]))
-    choices = response.json().get("choices", [])
-    answer = choices[0].get("message", {}).get("content", "") if choices else ""
-    if not isinstance(answer, str) or not answer:
-        raise RuntimeError("vLLM returned an empty chat response.")
-    return answer
-
-_PUBLIC_PROXY_SERVER = None
-_PUBLIC_PROXY_PORT = None
-
-
-def start_public_proxy(api_port: int = 8000, proxy_port: int | None = None) -> int:
-    """Expose only /v1/* and /health to Cloudflare; block auxiliary unauthenticated vLLM routes."""
-    global _PUBLIC_PROXY_SERVER, _PUBLIC_PROXY_PORT
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    import requests
-
-    requested_port = int(proxy_port if proxy_port is not None else api_port + 1)
-    if _PUBLIC_PROXY_SERVER is not None:
-        if _PUBLIC_PROXY_PORT == requested_port:
-            return int(_PUBLIC_PROXY_PORT)
-        _PUBLIC_PROXY_SERVER.shutdown()
-        _PUBLIC_PROXY_SERVER.server_close()
-        _PUBLIC_PROXY_SERVER = None
-        _PUBLIC_PROXY_PORT = None
-
-    class PublicAPIProxy(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.0"
-
-        def log_message(self, format: str, *args: Any) -> None:
-            return
-
-        def _forward(self) -> None:
-            from urllib.parse import urlsplit
-            path = urlsplit(self.path).path
-            body = None
-            if self.command in {"POST", "PUT", "PATCH"}:
-                length = int(self.headers.get("Content-Length", "0") or 0)
-                body = self.rfile.read(length) if length else None
-
-            def send_json(status: int, payload: dict[str, Any]) -> None:
-                encoded = json.dumps(payload).encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(encoded)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.end_headers()
-                self.wfile.write(encoded)
-
-            if path in {"/", "/dashboard"} and self.command in {"GET", "HEAD"}:
-                page = _DASHBOARD_HTML.encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(page)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.end_headers()
-                if self.command != "HEAD":
-                    self.wfile.write(page)
-                return
-            if path == "/dashboard/login" and self.command == "POST":
-                try:
-                    payload = json.loads(body or b"{}")
-                    token = _dashboard_login(payload.get("api_key"))
-                except Exception:
-                    token = None
-                if not token:
-                    send_json(401, {"error": "Invalid API key."})
-                else:
-                    send_json(200, {"token": token, "expires_in": _DASHBOARD_SESSION_TTL})
-                return
-            if path in {"/dashboard/status", "/dashboard/chat"}:
-                auth_header = self.headers.get("Authorization", "")
-                session_token = auth_header[7:] if auth_header.startswith("Bearer ") else ""
-                if not _dashboard_session_valid(session_token):
-                    send_json(401, {"error": "Dashboard session expired or unauthorized. Sign in again."})
-                    return
-                try:
-                    if path == "/dashboard/status" and self.command == "GET":
-                        send_json(200, _dashboard_status(api_port, session_token=session_token))
-                    elif path == "/dashboard/chat" and self.command == "POST":
-                        payload = json.loads(body or b"{}")
-                        answer = _dashboard_chat(payload.get("message", ""), api_port, history=payload.get("history"))
-                        send_json(200, {"response": answer})
-                    else:
-                        send_json(405, {"error": "Method not allowed."})
-                except Exception as exc:
-                    send_json(502, {"error": redact(str(exc))[:800]})
-                return
-            if not _public_path_allowed(path):
-                self.send_error(404, "Endpoint not exposed by public API gateway")
-                return
-            headers = {
-                key: value for key, value in self.headers.items()
-                if key.lower() not in {"host", "connection", "content-length", "transfer-encoding", "upgrade"}
-            }
-            headers["Accept-Encoding"] = "identity"
-            upstream = None
-            try:
-                upstream = requests.request(
-                    self.command, "http://127.0.0.1:" + str(api_port) + self.path,
-                    headers=headers, data=body, stream=True, timeout=(10, None), allow_redirects=False,
-                )
-                self.send_response(upstream.status_code)
-                for key, value in upstream.headers.items():
-                    if key.lower() not in {"connection", "content-length", "transfer-encoding", "keep-alive", "upgrade"}:
-                        self.send_header(key, value)
-                self.send_header("Connection", "close")
-                self.end_headers()
-                for chunk in upstream.iter_content(chunk_size=64 * 1024):
-                    if chunk:
-                        self.wfile.write(chunk)
-                        self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
-                return
-            except Exception as exc:
-                try:
-                    self.send_error(502, "Local vLLM upstream unavailable: " + str(exc)[:160])
-                except Exception:
-                    pass
-            finally:
-                if upstream is not None:
-                    upstream.close()
-
-        do_GET = _forward
-        do_POST = _forward
-        do_PUT = _forward
-        do_PATCH = _forward
-        do_DELETE = _forward
-        do_OPTIONS = _forward
-        do_HEAD = _forward
-
-    server = ThreadingHTTPServer(("127.0.0.1", requested_port), PublicAPIProxy)
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, name="vllm-public-api-proxy", daemon=True).start()
-    _PUBLIC_PROXY_SERVER = server
-    _PUBLIC_PROXY_PORT = server.server_address[1]
-    log("Public API gateway listening on 127.0.0.1:" + str(_PUBLIC_PROXY_PORT)
-        + "; dashboard, /v1/* and /health are exposed; dashboard data/chat require a session.")
-    return int(_PUBLIC_PROXY_PORT)
-
-
-def start_quick_tunnel(existing_url: str | None = None, log_path: Path | None = None,
-                      api_port: int = 8000, proxy_port: int | None = None,
-                      timeout_seconds: int = 180) -> str:
-    """Start a Quick Tunnel over HTTP/2/IPv4 and require a public HTTPS health check."""
-    global _CLOUDFLARED_PROCESS
-    import requests
-    if timeout_seconds < 10:
-        raise ValueError("Cloudflare tunnel timeout must be at least 10 seconds.")
-    if not requests.get(f"http://127.0.0.1:{api_port}/health", timeout=8).ok:
-        raise RuntimeError("Local vLLM health check failed; refusing to expose the server.")
-    gateway_port = start_public_proxy(api_port, proxy_port)
-    gateway_url = f"http://127.0.0.1:{gateway_port}"
-    if not requests.get(gateway_url + "/health", timeout=8).ok:
-        raise RuntimeError("Local public-API gateway health check failed; Cloudflare was not started.")
-    if existing_url:
-        if requests.get(existing_url.rstrip("/") + "/health", timeout=12).ok:
-            return existing_url.rstrip("/")
-        raise RuntimeError("Supplied Cloudflare URL is not reachable.")
-    install_cloudflared_if_missing()
-    log_path = log_path or (WORKING / "cloudflared.log")
-    if log_path.exists():
-        previous = _extract_tunnel_url(log_path.read_text(encoding="utf-8", errors="replace"))
-        try:
-            if previous and requests.get(previous + "/health", timeout=8).ok:
-                log("Reusing verified Cloudflare URL from the existing log.")
-                return previous
-        except Exception:
-            pass
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    command = [str(CLOUDFLARED_BIN), "tunnel", "--no-autoupdate",
-               "--protocol", "http2", "--edge-ip-version", "4", "--url", gateway_url]
-    with log_path.open("w", encoding="utf-8") as output:
-        process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
-                                   stdin=subprocess.DEVNULL, start_new_session=True, text=True)
-    _CLOUDFLARED_PROCESS = process
-    deadline = time.monotonic() + timeout_seconds
-    last_url = None
-    while time.monotonic() < deadline:
-        time.sleep(min(2, max(0.1, deadline - time.monotonic())))
-        if process.poll() is not None:
-            details = log_path.read_text(encoding="utf-8", errors="replace")[-5000:]
-            _CLOUDFLARED_PROCESS = None
-            raise RuntimeError("cloudflared exited before the public health check. Recent log:\n" + redact(details))
-        details = log_path.read_text(encoding="utf-8", errors="replace")
-        url = _extract_tunnel_url(details)
-        if url:
-            last_url = url
-            try:
-                response = requests.get(url + "/health", timeout=10)
-                if response.ok:
-                    log("Cloudflare Quick Tunnel connectivity verified over HTTP/2/IPv4.")
-                    return url
-            except Exception:
-                pass
-    if process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
-    _CLOUDFLARED_PROCESS = None
-    details = log_path.read_text(encoding="utf-8", errors="replace")[-5000:] if log_path.exists() else ""
-    raise RuntimeError(
-        "Cloudflare Quick Tunnel did not pass its public HTTPS health check within "
-        f"{timeout_seconds}s. Last URL: {last_url or 'not assigned'}. "
-        "Check Kaggle Internet access, DNS/egress restrictions and the cloudflared log:\n" + redact(details)
-    )
-
-def verify_public_endpoint(public_url: str, expected_model: str | None = None) -> dict[str, Any]:
-    import requests
-    base, key = public_url.rstrip("/"), _read_key()
-    unauth = requests.get(base + "/v1/models", timeout=20)
-    if unauth.status_code not in (401, 403):
-        raise RuntimeError("Unauthenticated /v1/models returned HTTP " + str(unauth.status_code) + "; stop using this tunnel.")
-    headers = {"Authorization": "Bearer " + key}
-    response = requests.get(base + "/v1/models", headers=headers, timeout=30)
-    if not response.ok:
-        raise RuntimeError("Authenticated /v1/models failed: HTTP " + str(response.status_code) + ": " + redact(response.text[:1000]))
-    available = [x.get("id") for x in response.json().get("data", []) if isinstance(x, dict)]
-    model_id = expected_model or (available[0] if available else None)
-    if not model_id or model_id not in available:
-        raise RuntimeError("Expected model ID not advertised by vLLM: " + str(available))
-    for blocked_path in ("/invocations", "/metrics", "/docs"):
-        blocked = requests.get(base + blocked_path, timeout=15)
-        if blocked.status_code != 404:
-            raise RuntimeError("Public gateway unexpectedly exposes " + blocked_path
-                               + " (HTTP " + str(blocked.status_code) + ").")
-    chat = requests.post(base + "/v1/chat/completions", headers={**headers, "Content-Type": "application/json"},
-                         json={"model": model_id, "messages": [{"role": "user", "content": "Reply exactly: vLLM inference verified."}],
-                               "max_tokens": 24, "stream": False}, timeout=240)
-    if not chat.ok:
-        raise RuntimeError("Authenticated chat test failed: HTTP " + str(chat.status_code) + ": " + redact(chat.text[:1500]))
-    choices = chat.json().get("choices", [])
-    answer = choices[0].get("message", {}).get("content", "") if choices else ""
-    if not answer:
-        raise RuntimeError("Authenticated chat completion returned no generated response.")
-    print("Authenticated inference response:", str(answer)[:500])
-    print("OpenAI-compatible base URL:", base + "/v1")
-    return {"model_id": model_id, "url": base, "unauthenticated_status": unauth.status_code,
-            "authenticated_status": chat.status_code, "generated_response": str(answer)[:500]}
-
-
-def server_matches_configuration(model_id: str, model_path: Path, tensor_parallel_size: int,
-                                 api_port: int, api_key: str) -> bool:
-    """Return True only when a loaded, authenticated vLLM process matches model/TP/port."""
-    import requests
-    try:
-        if not requests.get(f"http://127.0.0.1:{api_port}/health", timeout=3).ok:
-            return False
-        models = requests.get(f"http://127.0.0.1:{api_port}/v1/models",
-                              headers={"Authorization": "Bearer " + api_key}, timeout=5)
-        ids = [x.get("id") for x in models.json().get("data", [])] if models.ok else []
-        if model_id not in ids:
-            return False
-        ps = subprocess.run(["ps", "-eo", "args"], text=True, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, timeout=5, check=False)
-        expected = f"--tensor-parallel-size {tensor_parallel_size}"
-        return any("vllm serve" in line and str(model_path) in line and expected in line
-                   and f"--port {api_port}" in line for line in ps.stdout.splitlines())
-    except Exception:
-        return False
-
-
-def verify_tensor_parallel_participation(gpu_ids: list[int], minimum_memory_mib: int = 1024) -> dict[str, Any]:
-    """Confirm each selected GPU has a model allocation after an authenticated generation."""
-    inventory = {gpu["index"]: gpu for gpu in _gpu_inventory()}
-    missing = [index for index in gpu_ids if index not in inventory]
-    if missing:
-        raise RuntimeError("Selected GPU(s) disappeared after launch: " + str(missing))
-    underused = [index for index in gpu_ids if inventory[index]["memory_used_mib"] < minimum_memory_mib]
-    if underused:
-        raise RuntimeError("Tensor-parallel participation could not be confirmed on GPU(s): " + str(underused))
-    result = {str(index): {"name": inventory[index]["name"],
-                           "memory_used_mib": inventory[index]["memory_used_mib"],
-                           "utilization_percent": inventory[index]["utilization_percent"]}
-              for index in gpu_ids}
-    log("Tensor-parallel GPU allocations verified: " + json.dumps(result))
-    return result
-
-
-def read_vllm_metrics(api_port: int = 8000) -> dict[str, Any]:
-    """Read actual Prometheus metrics; unavailable metrics are omitted, not fabricated as zero."""
-    import requests
-    response = requests.get(f"http://127.0.0.1:{api_port}/metrics",
-                            headers={"Authorization": "Bearer " + _read_key()}, timeout=10)
-    if not response.ok:
-        raise RuntimeError("vLLM /metrics returned HTTP " + str(response.status_code))
-    wanted = ("prompt_tokens_total", "generation_tokens_total", "request_success_total",
-              "time_to_first_token_seconds_sum", "time_to_first_token_seconds_count",
-              "request_latency_seconds_sum", "request_latency_seconds_count",
-              "time_per_output_token_seconds_sum", "time_per_output_token_seconds_count", "kv_cache_usage_perc",
-              "num_requests_running", "num_requests_waiting")
-    metrics: dict[str, Any] = {}
-    for line in response.text.splitlines():
-        if not line or line.startswith("#"):
-            continue
-        match = re.match(r"([^ {]+)(?:\{[^}]*\})?\s+([-+0-9.eE]+)", line)
-        if not match:
-            continue
-        name, raw = match.groups()
-        if any(name.endswith(suffix) for suffix in wanted):
-            try:
-                metrics[name] = float(raw)
-            except ValueError:
-                pass
-    return {"available": bool(metrics), "metrics": metrics, "source": "/metrics"}
 
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
@@ -1329,126 +581,18 @@ def _clean_stage(stage: Path) -> None:
     stage.mkdir(parents=True, exist_ok=True)
 
 
-def upload_model_cache(data_dir: Path, username: str, slug: str, family: str, variant: str,
-                       env: dict[str, str], license_confirmed: bool, force: bool = False) -> bool:
-    model_id = family
-    if not license_confirmed:
-        log("Model upload skipped; confirm model license and private-storage permission first.")
-        return False
-    if not _cached_model_path(data_dir):
-        raise RuntimeError("No complete Hugging Face checkpoint found at " + str(data_dir))
-    files = sorted(p for p in data_dir.rglob("*") if p.is_file()
-                   and ".cache" not in p.parts and not p.name.endswith(".part"))
-    if not files:
-        raise RuntimeError("No model snapshot files found.")
-    stage = WORKING / "vllm-model-dataset-stage"
-    _clean_stage(stage)
-    entries = []
-    for number, path in enumerate(files, 1):
-        relative = path.relative_to(data_dir).as_posix()
-        name = f"{number:05d}__" + re.sub(r"[^A-Za-z0-9._-]+", "__", relative.replace("/", "__"))
-        (stage / name).symlink_to(path.resolve())
-        entries.append({"dataset_name": name, "relative_path": relative,
-                        "size": path.stat().st_size, "sha256": _sha256(path)})
-    manifest = {"format": MODEL_CACHE_FORMAT, "model_id": model_id, "revision": variant or "main",
-                "files": entries, "total_bytes": sum(x["size"] for x in entries)}
-    (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    _write_dataset_metadata(stage, username, slug, "Private vLLM Hugging Face Model Cache",
-                            "Private Hugging Face checkpoint cache for " + model_id + "; keep private.")
-    attached = find_attached_dataset(username, slug, "manifest.json")
-    if attached and not force:
-        try:
-            existing = json.loads((attached / "manifest.json").read_text(encoding="utf-8"))
-            if existing == manifest:
-                log("Model cache manifest and file hashes match; skipping duplicate upload.")
-                return False
-        except Exception:
-            pass
-    log(f"Preparing {len(entries)} files ({manifest['total_bytes']/(1024**3):.2f} GiB) for private upload.")
-    _upload_create_or_version(stage, username, slug, env, "Update vLLM model cache: " + model_id)
-    return True
-
-def upload_runtime_cache(username: str, slug: str, env: dict[str, str], force: bool = False) -> bool:
-    """Save portable runtime metadata separately from model weights."""
-    try:
-        import torch
-        torch_version, cuda_version = torch.__version__, torch.version.cuda
-    except Exception:
-        torch_version, cuda_version = None, None
-    try:
-        vllm_version = importlib.metadata.version("vllm")
-    except importlib.metadata.PackageNotFoundError:
-        vllm_version = None
-    cloudflared_cmd = shutil.which("cloudflared")
-    cloudflared_version = None
-    if cloudflared_cmd:
-        v = subprocess.run([cloudflared_cmd, "--version"], text=True, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, timeout=30, check=False)
-        cloudflared_version = (v.stdout or "").strip()
-    meta = {"format": RUNTIME_CACHE_FORMAT, "python": platform.python_version(), "machine": platform.machine(),
-            "torch": torch_version, "cuda": cuda_version, "vllm": vllm_version,
-            "gpu_names": _gpu_names(), "cloudflared_version": cloudflared_version}
-    stage = WORKING / "vllm-runtime-dataset-stage"
-    _clean_stage(stage)
-    (stage / "runtime-manifest.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-    if cloudflared_cmd:
-        shutil.copy2(Path(cloudflared_cmd).resolve(), stage / "cloudflared")
-        (stage / "cloudflared").chmod(0o755)
-    _write_dataset_metadata(stage, username, slug, "Private vLLM Environment Cache",
-                            "Environment metadata and optional cloudflared binary; vLLM wheels are rebuilt for each CUDA runtime.")
-    attached = find_attached_dataset(username, slug, "runtime-manifest.json")
-    if attached and not force:
-        try:
-            old = json.loads((attached / "runtime-manifest.json").read_text(encoding="utf-8"))
-            if old == meta:
-                log("Environment cache matches; skipping duplicate upload.")
-                return False
-        except Exception:
-            pass
-    _upload_create_or_version(stage, username, slug, env, "Update vLLM environment cache")
-    return True
-
-def opencode_config_snippet(public_url: str, model_id: str,
-                            provider_package: str = "@opencode/ai/providers/openai-compatible") -> str:
-    """Generate the current OpenCode custom-provider schema with a stable model alias."""
-    model_alias = "qwen3-8-27b-awq-int4"
-    provider = {
-        "name": "Kaggle vLLM",
-        "package": provider_package,
-        "settings": {
-            "baseURL": public_url.rstrip("/") + "/v1",
-            "apiKey": "{env:VLLM_API_KEY}",
-        },
-        "models": {
-            model_alias: {
-                "name": "Qwen3.8 27B AWQ INT4",
-                "modelID": model_id,
-                "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-                "limit": {"context": 8192, "output": 4096},
-            }
-        },
-    }
-    return json.dumps({
-        "$schema": "https://opencode.ai/config.json",
-        "model": "vllm-kaggle/" + model_alias,
-        "providers": {"vllm-kaggle": provider},
-    }, indent=2)
 
 
-
-
-# ---------------------------------------------------------------------------
-# Ollama engine (structure-preserving migration layer)
-# The original notebook-facing helpers above are retained for compatibility;
-# the notebook uses only these Ollama entry points after this migration.
-# ---------------------------------------------------------------------------
 OLLAMA_PORT = 11434
 OLLAMA_HOST = "127.0.0.1"
 OLLAMA_MODELS_DIR = WORKING / "ollama-model-store"
 OLLAMA_LOG = WORKING / "ollama-server.log"
 OLLAMA_SOURCE_MODEL = "qwen3.6:35b-a3b-coding"
 OLLAMA_MODEL_ALIAS = "qwen3.6-35b-coding-64k"
-OLLAMA_CONTEXT = 65536
+OLLAMA_CONTEXT_LENGTH = 65536
+OLLAMA_CONTEXT = OLLAMA_CONTEXT_LENGTH
+OLLAMA_QUANTIZATION = "Q4_K_M"
+OLLAMA_MODEL_SIZE_GB = 23.5
 _OLLAMA_PROCESS = None
 _OLLAMA_LAST_GENERATION: dict[str, Any] = {}
 
@@ -1470,10 +614,13 @@ def install_ollama_if_missing(env: dict[str, str] | None = None) -> str:
     return version
 
 
+
+
+
 def start_ollama_server(models_dir: Path | None = None, port: int = OLLAMA_PORT) -> str:
-    """Start Ollama bound to loopback only; the public tunnel never targets this port."""
+    """Start a single loopback-only Ollama daemon with the selected model store."""
     global _OLLAMA_PROCESS
-    models_dir = Path(models_dir or OLLAMA_MODELS_DIR)
+    models_dir = Path(models_dir or OLLAMA_MODELS_DIR).resolve()
     models_dir.mkdir(parents=True, exist_ok=True)
     if not 1 <= int(port) <= 65535:
         raise ValueError("OLLAMA_PORT must be between 1 and 65535.")
@@ -1481,43 +628,29 @@ def start_ollama_server(models_dir: Path | None = None, port: int = OLLAMA_PORT)
     env.update({"OLLAMA_HOST": f"{OLLAMA_HOST}:{port}", "OLLAMA_MODELS": str(models_dir),
                 "OLLAMA_NUM_PARALLEL": "1", "OLLAMA_MAX_LOADED_MODELS": "1",
                 "OLLAMA_FLASH_ATTENTION": "1", "OLLAMA_KV_CACHE_TYPE": "q8_0"})
+    import requests
     try:
-        import requests
-        if requests.get(f"http://{OLLAMA_HOST}:{port}/api/tags", timeout=2).ok:
-            # Never silently reuse a daemon attached to a different model-store directory.
-            process_list=subprocess.run(["ps","-eo","pid,args"],text=True,stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,timeout=5,check=False)
-            daemon_pid=None
-            for line in (process_list.stdout or "").splitlines()[1:]:
-                fields=line.strip().split(None,1)
-                if len(fields)==2 and fields[1].strip().endswith("ollama serve"):
-                    daemon_pid=int(fields[0]);break
-            configured=None
-            configured_host=None
-            if daemon_pid:
-                try:
-                    raw=Path(f"/proc/{daemon_pid}/environ").read_bytes().split(b"\0")
-                    configured=next((x.split(b"=",1)[1].decode() for x in raw if x.startswith(b"OLLAMA_MODELS=")),None)
-                    configured_host=next((x.split(b"=",1)[1].decode() for x in raw if x.startswith(b"OLLAMA_HOST=")),None)
-                except Exception:pass
-            if not daemon_pid or not configured:
-                raise RuntimeError("An Ollama server already responds on this port, but its model-store path cannot be verified. Stop it explicitly before retrying.")
-            if Path(configured).resolve()!=models_dir.resolve():
-                raise RuntimeError("An Ollama daemon is already using a different OLLAMA_MODELS directory: "+configured)
-            if configured_host and not configured_host.startswith(("127.0.0.1:","localhost:")):
-                raise RuntimeError("Existing Ollama daemon is not loopback-only: "+configured_host)
-            log("Reusing existing loopback Ollama server with the configured model store.")
-            os.environ.update({k: v for k, v in env.items() if k.startswith("OLLAMA_")})
-            return "reused existing Ollama server"
-    except RuntimeError:
-        raise
-    except Exception:
-        pass
+        response = requests.get(f"http://{OLLAMA_HOST}:{port}/api/tags", timeout=2)
+    except requests.RequestException:
+        response = None
+    if response is not None:
+        if not response.ok:
+            raise RuntimeError("An Ollama service already responds on the requested port but is unhealthy; refusing to start a duplicate daemon.")
+        if not ollama_server_matches_configuration(models_dir, port):
+            raise RuntimeError("An Ollama daemon already responds, but its model-store directory or loopback binding cannot be verified.")
+        log("Reusing the already-running Ollama daemon with matching model-store configuration.")
+        os.environ.update({k: v for k, v in env.items() if k.startswith("OLLAMA_")})
+        return "reused existing Ollama server"
+    process_list = subprocess.run(["ps", "-eo", "pid,args"], text=True, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, timeout=5, check=False)
+    if any(line.strip().endswith("ollama serve") for line in (process_list.stdout or "").splitlines()[1:]):
+        raise RuntimeError("An Ollama server process already exists but its API is not healthy; refusing to start a duplicate.")
     OLLAMA_LOG.parent.mkdir(parents=True, exist_ok=True)
     with OLLAMA_LOG.open("w", encoding="utf-8") as output:
         _OLLAMA_PROCESS = subprocess.Popen(
-            [shutil.which("ollama") or "ollama", "serve"], stdout=output, stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL, env=env, start_new_session=True, text=True)
+            [shutil.which("ollama") or "ollama", "serve"], stdout=output,
+            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
+            start_new_session=True, text=True)
     os.environ.update({k: v for k, v in env.items() if k.startswith("OLLAMA_")})
     log(f"Started Ollama PID {_OLLAMA_PROCESS.pid} on {OLLAMA_HOST}:{port}; model store {models_dir}")
     return str(OLLAMA_LOG)
@@ -1543,8 +676,8 @@ def wait_ollama_health(timeout_seconds: int = 900, port: int = OLLAMA_PORT) -> d
 
 
 def pull_ollama_model(model: str = OLLAMA_SOURCE_MODEL, models_dir: Path | None = None) -> dict[str, Any]:
-    if not model or ":" not in model:
-        raise ValueError("Use the exact Ollama model tag, including its tag suffix.")
+    if model != OLLAMA_SOURCE_MODEL:
+        raise ValueError("This launcher only pulls the pinned exact source model tag: " + OLLAMA_SOURCE_MODEL)
     models_dir = Path(models_dir or OLLAMA_MODELS_DIR)
     env = os.environ.copy()
     env.update({"OLLAMA_HOST": f"{OLLAMA_HOST}:{OLLAMA_PORT}", "OLLAMA_MODELS": str(models_dir)})
@@ -1556,37 +689,96 @@ def pull_ollama_model(model: str = OLLAMA_SOURCE_MODEL, models_dir: Path | None 
                              json={"name": model}, timeout=60)
     response.raise_for_status()
     details = response.json()
-    return {"model": model, "details": details, "model_store": str(models_dir)}
+    meta = details.get("details", {})
+    family = str(meta.get("family", "")).lower()
+    quant = str(meta.get("quantization_level", "")).upper()
+    if family not in {"qwen35moe", "qwen3_5", "qwen3.5"}:
+        raise RuntimeError("Exact model tag did not resolve to the expected Qwen 35B-A3B family: " + family)
+    if quant != OLLAMA_QUANTIZATION:
+        raise RuntimeError("Expected official " + OLLAMA_QUANTIZATION + " quantization; Ollama reports " + (quant or "unknown"))
+    return {"model": model, "family": family, "quantization": quant,
+            "details": details, "model_store": str(models_dir)}
 
 
-def create_ollama_64k_model(source_model: str = OLLAMA_SOURCE_MODEL,
-                            alias: str = OLLAMA_MODEL_ALIAS,
-                            context: int = OLLAMA_CONTEXT) -> dict[str, Any]:
+
+
+
+def ollama_server_matches_configuration(models_dir: Path | None = None, port: int = OLLAMA_PORT) -> bool:
+    """Return true only when a responding daemon uses this model store and a loopback bind."""
+    import requests
+    models_dir = Path(models_dir or OLLAMA_MODELS_DIR).resolve()
+    response = requests.get(f"http://{OLLAMA_HOST}:{port}/api/tags", timeout=4)
+    if not response.ok:
+        return False
+    ps = subprocess.run(["ps", "-eo", "pid,args"], text=True, stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL, timeout=5, check=False)
+    daemon_pid = None
+    for line in (ps.stdout or "").splitlines()[1:]:
+        fields = line.strip().split(None, 1)
+        if len(fields) == 2 and fields[1].strip().endswith("ollama serve"):
+            daemon_pid = int(fields[0])
+            break
+    if daemon_pid is None:
+        return False
+    try:
+        rows = Path(f"/proc/{daemon_pid}/environ").read_bytes().split(b"\0")
+        daemon_models = next((x.split(b"=", 1)[1].decode() for x in rows if x.startswith(b"OLLAMA_MODELS=")), None)
+        daemon_host = next((x.split(b"=", 1)[1].decode() for x in rows if x.startswith(b"OLLAMA_HOST=")), None)
+    except Exception:
+        return False
+    return bool(daemon_models and Path(daemon_models).resolve() == models_dir
+                and daemon_host and daemon_host.startswith(("127.0.0.1:", "localhost:")))
+
+
+def verify_ollama_model(model: str = OLLAMA_SOURCE_MODEL,
+                        expected_quantization: str = OLLAMA_QUANTIZATION) -> dict[str, Any]:
+    """Verify the exact Ollama tag, Qwen 35B-A3B family and quantization."""
+    import requests
+    tags = requests.get(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/tags", timeout=15)
+    tags.raise_for_status()
+    rows = tags.json().get("models", [])
+    found = next((x for x in rows if x.get("name") in {model, model + ":latest"}), None)
+    if not found:
+        raise RuntimeError("Exact requested Ollama model is not installed: " + model)
+    show = requests.post(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/show",
+                         json={"name": model}, timeout=60)
+    show.raise_for_status()
+    data = show.json()
+    details = data.get("details", {})
+    family = str(details.get("family", "")).lower()
+    quant = str(details.get("quantization_level", "")).upper()
+    if family not in {"qwen35moe", "qwen3_5", "qwen3.5"}:
+        raise RuntimeError("Unexpected model architecture/family: " + (family or "not reported"))
+    if expected_quantization and quant != expected_quantization.upper():
+        raise RuntimeError("Expected " + expected_quantization + " quantization; got " + (quant or "unknown"))
+    return {"name": found.get("name"), "digest": found.get("digest"),
+            "size_bytes": found.get("size"), "family": family, "quantization": quant}
+
+
+def create_ollama_model(source_model: str = OLLAMA_SOURCE_MODEL,
+                        alias: str = OLLAMA_MODEL_ALIAS,
+                        context: int = OLLAMA_CONTEXT) -> dict[str, Any]:
+    if source_model != OLLAMA_SOURCE_MODEL or alias != OLLAMA_MODEL_ALIAS:
+        raise ValueError("Launcher is pinned to the exact Qwen3.6 coding model and served alias.")
     if context != OLLAMA_CONTEXT:
-        raise ValueError("This launcher is pinned to the requested 65,536-token context.")
+        raise ValueError("Launcher is pinned to 65,536 tokens.")
+    source = verify_ollama_model(source_model, expected_quantization=OLLAMA_QUANTIZATION)
     modelfile = WORKING / "Modelfile.qwen35b-64k"
     modelfile.write_text(
         f"FROM {source_model}\nPARAMETER num_ctx {context}\nPARAMETER num_predict 4096\n",
         encoding="utf-8")
     run_command(["ollama", "create", alias, "-f", str(modelfile)], timeout=1800)
-    import requests
-    response = requests.post(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/show",
-                             json={"name": alias}, timeout=60)
-    response.raise_for_status()
-    details = response.json()
-    parameters = str(details.get("parameters", ""))
-    info = details.get("model_info", {})
-    native = [int(v) for k, v in info.items() if str(k).endswith("context_length")
-              and isinstance(v, (int, float))]
-    if "num_ctx 65536" not in parameters.replace("=", " "):
-        raise RuntimeError("Ollama /api/show did not confirm PARAMETER num_ctx 65536.")
-    if native and max(native) < context:
-        raise RuntimeError(f"Model native context {max(native)} is below requested {context}.")
-    return {"model": alias, "context": context, "native_context_metadata": native or "not exposed",
-            "parameters": parameters, "verified_num_ctx": True}
+    context_info = verify_ollama_model_context(alias, context)
+    return {"source": source, "model": alias, **context_info}
 
 
-def ollama_gpu_preflight(model_size_gb: float = 23.0) -> dict[str, Any]:
+def create_ollama_64k_model(source_model: str = OLLAMA_SOURCE_MODEL,
+                            alias: str = OLLAMA_MODEL_ALIAS,
+                            context: int = OLLAMA_CONTEXT) -> dict[str, Any]:
+    return create_ollama_model(source_model, alias, context)
+
+
+def ollama_gpu_preflight(model_size_gb: float = OLLAMA_MODEL_SIZE_GB) -> dict[str, Any]:
     """Check the real GPU inventory; do not treat aggregate VRAM as guaranteed usable memory."""
     inventory = _gpu_inventory()
     if len(inventory) < 2:
@@ -1597,7 +789,12 @@ def ollama_gpu_preflight(model_size_gb: float = 23.0) -> dict[str, Any]:
     if any(gpu.get("memory_total_mib", 0) < 14000 for gpu in inventory[:2]):
         raise RuntimeError("Each selected GPU must expose approximately 14 GiB or more VRAM.")
     free = [gpu.get("memory_free_mib", gpu["memory_total_mib"]) for gpu in inventory[:2]]
-    log("Ollama uses automatic layer placement, not vLLM tensor parallelism. GPU placement will be verified after generation.")
+    required_total_mib = int(model_size_gb * 1024 + 4096)
+    if sum(free) < required_total_mib or min(free) < 8192:
+        raise RuntimeError("Insufficient free VRAM for the selected model plus estimated KV/runtime headroom; free MiB per GPU: " + str(free))
+    if not hardware_summary().get("torch", {}).get("cuda_available"):
+        raise RuntimeError("CUDA is not available in the selected Kaggle GPU runtime.")
+    log("Ollama uses automatic layer placement across visible GPUs; actual runner allocation will be verified after generation.")
     return {"engine": "Ollama", "visible_gpu_count": len(inventory),
             "gpu_names": [x["name"] for x in inventory], "first_two_free_mib": free,
             "model_size_estimate_gb": model_size_gb, "placement": "automatic; runtime verification required"}
@@ -1670,6 +867,10 @@ def restore_ollama_model_cache(owner: str, slug: str, model_store: Path) -> bool
         if not src.is_file() or src.stat().st_size != int(item["size"]) or _sha256(src) != item["sha256"]:
             raise RuntimeError("Ollama model-store file failed integrity validation: " + item["dataset_name"])
         _copy_verified(src, dst)
+        if not dst.is_file() or dst.stat().st_size != int(item["size"]) or _sha256(dst) != item["sha256"]:
+            raise RuntimeError("Restored Ollama cache file failed post-copy SHA-256 validation: " + str(rel))
+    if not (model_store / "manifests").is_dir() or not (model_store / "blobs").is_dir():
+        raise RuntimeError("Restored Ollama cache is incomplete: manifests/ or blobs/ is missing.")
     log("Ollama model store restored and SHA-256 verified.")
     return True
 
@@ -1683,6 +884,8 @@ def upload_ollama_model_cache(model_store: Path, username: str, slug: str,
     if not (model_store / "manifests").is_dir() or not (model_store / "blobs").is_dir():
         raise RuntimeError("OLLAMA_MODELS must contain both manifests/ and blobs/ directories.")
     files = sorted(p for p in model_store.rglob("*") if p.is_file() and not p.is_symlink())
+    if not files or not any((model_store / "manifests").rglob("*")) or not any((model_store / "blobs").rglob("*")):
+        raise RuntimeError("Ollama model store is incomplete; both manifests/ and blobs/ must contain files.")
     stage = WORKING / "ollama-model-dataset-stage"
     _clean_stage(stage)
     entries = []
@@ -1697,6 +900,15 @@ def upload_ollama_model_cache(model_store: Path, username: str, slug: str,
     (stage / "ollama-cache-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     _write_dataset_metadata(stage, username, slug, "Private Ollama Model Store",
                             "Private Ollama manifests and content-addressed blobs; keep private.")
+    attached = find_attached_dataset(username, slug, "ollama-cache-manifest.json")
+    if attached and not force:
+        try:
+            old = json.loads((attached / "ollama-cache-manifest.json").read_text(encoding="utf-8"))
+            if old == manifest:
+                log("Ollama model-store manifest and SHA-256 hashes match; skipping duplicate upload.")
+                return False
+        except Exception:
+            pass
     _upload_create_or_version(stage, username, slug, env, "Update Ollama model store: " + OLLAMA_SOURCE_MODEL)
     return True
 
@@ -1730,7 +942,7 @@ def ollama_openai_gateway(ollama_port: int = OLLAMA_PORT, gateway_port: int = 80
                 except Exception as exc: self._json(503,{"status":"unavailable","error":str(exc)[:200]})
                 return
             if path in {"/","/dashboard"} and self.command in {"GET","HEAD"}:
-                page=_DASHBOARD_HTML.replace("vLLM","Ollama").replace("VLLM","OLLAMA").encode()
+                page=_DASHBOARD_HTML.replace("Ollama","Ollama").replace("OLLAMA","OLLAMA").encode()
                 self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8")
                 self.send_header("Content-Length",str(len(page)));self.send_header("Cache-Control","no-store");self.end_headers()
                 if self.command!="HEAD": self.wfile.write(page)
@@ -1738,18 +950,38 @@ def ollama_openai_gateway(ollama_port: int = OLLAMA_PORT, gateway_port: int = 80
             if path == "/dashboard/login" and self.command == "POST":
                 try: token=_dashboard_login(json.loads(body or b"{}").get("api_key"))
                 except Exception: token=None
-                self._json(200,{"token":token,"expires_in":_DASHBOARD_SESSION_TTL} if token else {"error":"Invalid API key."})
+                self._json(200 if token else 401,{"token":token,"expires_in":_DASHBOARD_SESSION_TTL} if token else {"error":"Invalid API key."})
                 return
             if path in {"/dashboard/status","/dashboard/chat"}:
                 h=self.headers.get("Authorization",""); token=h[7:] if h.startswith("Bearer ") else ""
                 if not _dashboard_session_valid(token): self._json(401,{"error":"Dashboard session expired or unauthorized."});return
                 try:
-                    if path=="/dashboard/status" and self.command=="GET": self._json(200,ollama_dashboard_status(ollama_port,token))
+                    if path=="/dashboard/status" and self.command=="GET":
+                        self._json(200,ollama_dashboard_status(ollama_port,token))
                     elif path=="/dashboard/chat" and self.command=="POST":
-                        p=json.loads(body or b"{}"); answer=ollama_dashboard_chat(p.get("message",""),ollama_port,p.get("history"))
-                        self._json(200,{"response":answer,"metrics":_OLLAMA_LAST_GENERATION})
+                        p=json.loads(body or b"{}")
+                        self.send_response(200)
+                        self.send_header("Content-Type","text/event-stream; charset=utf-8")
+                        self.send_header("Cache-Control","no-cache, no-transform")
+                        self.send_header("Connection","close")
+                        self.send_header("X-Accel-Buffering","no")
+                        self.end_headers()
+                        def emit(event: dict[str, Any]) -> None:
+                            try:
+                                self.wfile.write(("data: "+json.dumps(event,ensure_ascii=False)+"\n\n").encode("utf-8"))
+                                self.wfile.flush()
+                            except (BrokenPipeError, ConnectionResetError):
+                                pass
+                        try:
+                            answer=ollama_dashboard_chat(p.get("message",""),ollama_port,p.get("history"),
+                                on_token=lambda token_piece: emit({"token":token_piece}))
+                            emit({"done":True,"response":answer,"metrics":_OLLAMA_LAST_GENERATION})
+                        except Exception as exc:
+                            emit({"error":redact(str(exc))[:500]})
                     else:self._json(405,{"error":"Method not allowed."})
-                except Exception as exc:self._json(502,{"error":redact(str(exc))[:600]})
+                except Exception as exc:
+                    if not self.wfile.closed:
+                        self._json(502,{"error":redact(str(exc))[:600]})
                 return
             if not path.startswith("/v1/"):
                 self.send_error(404);return
@@ -1784,11 +1016,13 @@ def ollama_openai_gateway(ollama_port: int = OLLAMA_PORT, gateway_port: int = 80
 
 def launch_ollama(model: str = OLLAMA_MODEL_ALIAS, gateway_port: int = 8000) -> str:
     import requests
-    tags=requests.get(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/tags",timeout=10)
-    tags.raise_for_status()
-    names=[x.get("name") for x in tags.json().get("models",[])]
-    if model not in names and not any(x and x.split(":")[0]==model for x in names):
-        raise RuntimeError("Required Ollama model is not installed: "+model)
+    if model != OLLAMA_MODEL_ALIAS:
+        raise ValueError("Only the verified 64K Qwen3.6 coding alias may be launched.")
+    verify_ollama_model_context(model, OLLAMA_CONTEXT)
+    warm = requests.post(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/chat",
+        json={"model":model,"messages":[{"role":"user","content":"Reply with OK."}],
+              "stream":False,"options":{"num_ctx":OLLAMA_CONTEXT,"num_predict":1}},timeout=600)
+    warm.raise_for_status()
     return str(ollama_openai_gateway(OLLAMA_PORT,gateway_port))
 
 
@@ -1805,58 +1039,122 @@ def verify_ollama_gateway(gateway_port: int = 8000, expected_model: str = OLLAMA
     return {"unauthenticated_status":unauth.status_code,"authenticated_status":models.status_code,"models":ids}
 
 
+
+
+
 def ollama_dashboard_chat(message: str, port: int = OLLAMA_PORT,
-                          history: list[dict[str,str]] | None = None) -> str:
+                          history: list[dict[str,str]] | None = None,
+                          on_token: Callable[[str], None] | None = None) -> str:
     import requests
-    if not isinstance(message,str) or not message.strip():raise ValueError("Message cannot be empty.")
-    messages=[]
+    global _OLLAMA_TOTAL_OUTPUT_TOKENS
+    if not isinstance(message, str) or not message.strip():
+        raise ValueError("Message cannot be empty.")
+    if len(message) > 20000:
+        raise ValueError("Message is too long (maximum 20,000 characters).")
+    messages = []
     for item in (history or [])[-38:]:
-        if isinstance(item,dict) and item.get("role") in {"user","assistant"} and isinstance(item.get("content"),str):
-            messages.append({"role":item["role"],"content":item["content"]})
-    messages.append({"role":"user","content":message})
-    payload={"model":OLLAMA_MODEL_ALIAS,"messages":messages,"stream":False,
-             "options":{"num_ctx":OLLAMA_CONTEXT,"num_predict":2048}}
-    response=requests.post(f"http://{OLLAMA_HOST}:{port}/api/chat",json=payload,timeout=600)
-    response.raise_for_status();data=response.json()
-    answer=data.get("message",{}).get("content","")
-    if not answer:raise RuntimeError("Ollama returned an empty response.")
-    eval_count=data.get("eval_count");eval_ns=data.get("eval_duration")
-    prompt_count=data.get("prompt_eval_count");prompt_ns=data.get("prompt_eval_duration")
+        if isinstance(item, dict) and item.get("role") in {"user", "assistant"} and isinstance(item.get("content"), str):
+            messages.append({"role": item["role"], "content": item["content"]})
+    messages.append({"role": "user", "content": message})
+    payload = {"model": OLLAMA_MODEL_ALIAS, "messages": messages, "stream": True,
+               "options": {"num_ctx": OLLAMA_CONTEXT, "num_predict": 2048}}
+    started = time.monotonic()
+    response = requests.post(f"http://{OLLAMA_HOST}:{port}/api/chat", json=payload,
+                             stream=True, timeout=(15, 600))
+    response.raise_for_status()
+    pieces, final = [], {}
+    first_token_at = None
+    try:
+        for raw in response.iter_lines(decode_unicode=True):
+            if not raw:
+                continue
+            row = json.loads(raw)
+            piece = row.get("message", {}).get("content", "")
+            if piece:
+                if first_token_at is None:
+                    first_token_at = time.monotonic()
+                pieces.append(piece)
+                if on_token is not None:
+                    on_token(piece)
+            if row.get("done"):
+                final = row
+    finally:
+        response.close()
+    answer = "".join(pieces)
+    if not answer:
+        raise RuntimeError("Ollama returned an empty streamed response.")
+    output_count, output_ns = final.get("eval_count"), final.get("eval_duration")
+    prompt_count, prompt_ns = final.get("prompt_eval_count"), final.get("prompt_eval_duration")
+    _OLLAMA_TOTAL_OUTPUT_TOKENS += int(output_count or 0)
     _OLLAMA_LAST_GENERATION.clear()
     _OLLAMA_LAST_GENERATION.update({
-        "output_tokens":eval_count,
-        "output_tokens_per_second":round(eval_count/(eval_ns/1e9),2) if eval_count and eval_ns else None,
-        "input_tokens":prompt_count,
-        "input_tokens_per_second":round(prompt_count/(prompt_ns/1e9),2) if prompt_count and prompt_ns else None,
-        "eval_duration_ns":eval_ns,"prompt_eval_duration_ns":prompt_ns,
-        "source":"Ollama /api/chat response"})
+        "output_tokens": output_count, "output_tokens_total": _OLLAMA_TOTAL_OUTPUT_TOKENS,
+        "output_tokens_per_second": round(output_count / (output_ns / 1e9), 2) if output_count and output_ns else None,
+        "input_tokens": prompt_count,
+        "input_tokens_per_second": round(prompt_count / (prompt_ns / 1e9), 2) if prompt_count and prompt_ns else None,
+        "eval_duration_ns": output_ns, "prompt_eval_duration_ns": prompt_ns,
+        "total_duration_ns": final.get("total_duration"), "load_duration_ns": final.get("load_duration"),
+        "time_to_first_token_seconds": round(first_token_at - started, 4) if first_token_at else None,
+        "request_status": "completed", "source": "Ollama /api/chat streaming response"})
     return answer
+
+
+
 
 
 def ollama_dashboard_status(port: int = OLLAMA_PORT, session_token: str = "") -> dict[str, Any]:
     import requests
     try:
-        tags=requests.get(f"http://{OLLAMA_HOST}:{port}/api/tags",timeout=8);tags.raise_for_status()
-        ps=requests.get(f"http://{OLLAMA_HOST}:{port}/api/ps",timeout=8);ps.raise_for_status()
-        models=[x.get("name") for x in tags.json().get("models",[])]
-        running=ps.json().get("models",[])
-        hardware=hardware_summary()
-        return {"server":True,"models":models,"running_models":running,"gpus":hardware.get("gpus",[]),
-                "metrics":dict(_OLLAMA_LAST_GENERATION),"gpu_count":hardware.get("gpu_count",0),
-                "updated_at":time.time()}
+        tags = requests.get(f"http://{OLLAMA_HOST}:{port}/api/tags", timeout=8)
+        tags.raise_for_status()
+        ps = requests.get(f"http://{OLLAMA_HOST}:{port}/api/ps", timeout=8)
+        ps.raise_for_status()
+        models = [x.get("name") for x in tags.json().get("models", [])]
+        running = ps.json().get("models", [])
+        hardware = hardware_summary()
+        metrics = dict(_OLLAMA_LAST_GENERATION)
+        metrics.setdefault("output_tokens_total", _OLLAMA_TOTAL_OUTPUT_TOKENS)
+        return {"server": True, "models": models, "running_models": running,
+                "gpus": hardware.get("gpus", []), "metrics": metrics,
+                "gpu_count": hardware.get("gpu_count", 0), "context_window": OLLAMA_CONTEXT,
+                "updated_at": time.time()}
     except Exception as exc:
-        return {"server":False,"models":[],"running_models":[],"gpus":hardware_summary().get("gpus",[]),
-                "metrics":dict(_OLLAMA_LAST_GENERATION),"error":str(exc)[:200],"updated_at":time.time()}
+        hardware = hardware_summary()
+        metrics = dict(_OLLAMA_LAST_GENERATION)
+        metrics.setdefault("output_tokens_total", _OLLAMA_TOTAL_OUTPUT_TOKENS)
+        return {"server": False, "models": [], "running_models": [],
+                "gpus": hardware.get("gpus", []), "metrics": metrics,
+                "gpu_count": hardware.get("gpu_count", 0), "context_window": OLLAMA_CONTEXT,
+                "error": redact(str(exc))[:200], "updated_at": time.time()}
+
+
+
 
 
 def stop_ollama_server() -> None:
-    global _OLLAMA_PROCESS
-    stop_vllm_server()
+    global _OLLAMA_PROCESS, _PUBLIC_PROXY_SERVER, _PUBLIC_PROXY_PORT, _CLOUDFLARED_PROCESS
+    if _CLOUDFLARED_PROCESS is not None and _CLOUDFLARED_PROCESS.poll() is None:
+        _CLOUDFLARED_PROCESS.terminate()
+        try: _CLOUDFLARED_PROCESS.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            _CLOUDFLARED_PROCESS.kill()
+            _CLOUDFLARED_PROCESS.wait(timeout=5)
+        log("Cloudflare Quick Tunnel stopped.")
+    _CLOUDFLARED_PROCESS = None
+    if _PUBLIC_PROXY_SERVER is not None:
+        _PUBLIC_PROXY_SERVER.shutdown()
+        _PUBLIC_PROXY_SERVER.server_close()
+        _PUBLIC_PROXY_SERVER = None
+        _PUBLIC_PROXY_PORT = None
+        log("Authenticated Ollama gateway stopped.")
     if _OLLAMA_PROCESS is not None and _OLLAMA_PROCESS.poll() is None:
         _OLLAMA_PROCESS.terminate()
-        try:_OLLAMA_PROCESS.wait(timeout=15)
-        except subprocess.TimeoutExpired:_OLLAMA_PROCESS.kill();_OLLAMA_PROCESS.wait(timeout=5)
+        try: _OLLAMA_PROCESS.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            _OLLAMA_PROCESS.kill()
+            _OLLAMA_PROCESS.wait(timeout=5)
         log("Ollama server stopped.")
+    _OLLAMA_PROCESS = None
 
 
 def ollama_opencode_config_snippet(public_url: str, model_id: str = OLLAMA_MODEL_ALIAS) -> str:
@@ -1873,7 +1171,9 @@ def read_ollama_metrics(port: int = OLLAMA_PORT) -> dict[str, Any]:
     """Expose only real Ollama request counters and /api/ps state."""
     import requests
     response=requests.get(f"http://{OLLAMA_HOST}:{port}/api/ps",timeout=10);response.raise_for_status()
-    return {"available":bool(_OLLAMA_LAST_GENERATION),"metrics":dict(_OLLAMA_LAST_GENERATION),
+    metrics = dict(_OLLAMA_LAST_GENERATION)
+    metrics.setdefault("output_tokens_total", _OLLAMA_TOTAL_OUTPUT_TOKENS)
+    return {"available":bool(_OLLAMA_LAST_GENERATION),"metrics":metrics,
             "running_models":response.json().get("models",[]),"source":"Ollama /api/chat and /api/ps"}
 
 
@@ -1950,16 +1250,18 @@ def verify_ollama_model_context(model: str = OLLAMA_MODEL_ALIAS,
         raise RuntimeError("Ollama model does not report the required num_ctx "+str(context))
     model_info=data.get("model_info",{})
     native=[int(v) for k,v in model_info.items() if str(k).endswith("context_length") and isinstance(v,(int,float))]
-    if native and max(native)<context:
+    if not native:
+        raise RuntimeError("Model native context metadata is unavailable; 64K support cannot be verified.")
+    if max(native) < context:
         raise RuntimeError("Model's declared native context is below the requested context.")
     return {"model":model,"requested_context":context,"num_ctx_verified":True,
-            "native_context":max(native) if native else "not exposed by model metadata"}
+            "native_context":max(native)}
 
 
 # Ollama key compatibility: the same private random key is used by the gateway and OpenCode.
 API_KEY_FILE = Path("/tmp/ollama_api_key")
 def ensure_api_key(value: str | None = None) -> str:
-    key=(value or os.environ.get("OLLAMA_API_KEY") or os.environ.get("VLLM_API_KEY") or "").strip() or secrets.token_urlsafe(32)
+    key=(value or os.environ.get("OLLAMA_API_KEY") or "").strip() or secrets.token_urlsafe(32)
     API_KEY_FILE.write_text(key+"\n",encoding="utf-8");API_KEY_FILE.chmod(0o600)
     os.environ["OLLAMA_API_KEY"]=key
     return key
