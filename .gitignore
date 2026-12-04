@@ -6,11 +6,11 @@ __pycache__/
 *.key
 access_token
 kaggle.json
-strata-key.txt
+vllm-api-key.txt
 ods-key.txt
 deeprelay-key.txt
-strata-runtime-cache.tar
-strata-runtime-cache.bin
+vllm-runtime-cache.tar
+vllm-runtime-cache.bin
 *.gguf
 *.bin
 *.safetensors
