@@ -19,5 +19,7 @@ jobs:
         run: python -m pip install --upgrade pip pytest requests packaging
       - name: Validate Python syntax
         run: python -m compileall -q scripts tests
+      - name: Validate notebook JSON and preserved cell count
+        run: python -c "import json; p='notebooks/Strata_Kaggle_Launcher.ipynb'; n=json.load(open(p, encoding='utf-8')); assert len(n['cells']) == 21, f'Expected 21 cells, found {len(n[\"cells\"])}'"
       - name: Run tests
         run: python -m pytest -q
