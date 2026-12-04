@@ -176,6 +176,7 @@ class OllamaKaggleTests(unittest.TestCase):
             with patch.object(sk, "OLLAMA_LOG", Path(tmp) / "ollama.log"), \
                  patch("requests.get", side_effect=requests.ConnectionError("offline")), \
                  patch("shutil.which", return_value="/usr/bin/ollama"), \
+                 patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "PID COMMAND\\n", "")), \
                  patch("subprocess.Popen", return_value=process) as popen:
                 sk.start_ollama_server(Path(tmp) / "models")
             args = popen.call_args
