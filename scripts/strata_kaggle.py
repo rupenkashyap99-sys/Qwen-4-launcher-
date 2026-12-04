@@ -493,15 +493,19 @@ def _model_source_args(data_dir: Path, family: str = "", variant: str = "") -> l
     return [str(cached)] if cached else []
 
 def verify_model_config(model_path: Path, model_id: str, max_model_len: int,
-                        quantization: str = "fp8") -> dict[str, Any]:
+                        quantization: str = "compressed-tensors") -> dict[str, Any]:
     config_file, tokenizer_file = model_path / "config.json", model_path / "tokenizer_config.json"
     if not config_file.is_file() or not tokenizer_file.is_file():
         raise RuntimeError("Checkpoint incomplete: config.json and tokenizer_config.json are required.")
     config = json.loads(config_file.read_text(encoding="utf-8"))
-    if config.get("model_type") != "qwen3_5_moe" or "Qwen3_5MoeForConditionalGeneration" not in config.get("architectures", []):
-        raise RuntimeError("Unsupported checkpoint architecture: " + str(config.get("architectures")))
+    supported_model_types = {"qwen3_5_text", "qwen3_5"}
+    supported_architectures = {"Qwen3_5ForCausalLM", "Qwen3_5ForConditionalGeneration"}
+    architectures = set(config.get("architectures", []))
+    if config.get("model_type") not in supported_model_types or not architectures.intersection(supported_architectures):
+        raise RuntimeError("Unsupported Qwen3.8 text checkpoint architecture: "
+                           + str(config.get("model_type")) + " / " + str(config.get("architectures")))
     text_cfg = config.get("text_config", {})
-    native_context = int(text_cfg.get("max_position_embeddings", 0))
+    native_context = int(text_cfg.get("max_position_embeddings", config.get("max_position_embeddings", 0)))
     if native_context and max_model_len > native_context:
         raise RuntimeError(f"Requested {max_model_len} tokens exceeds native context {native_context}.")
     declared = config.get("quantization_config", {}).get("quant_method")
@@ -533,7 +537,7 @@ def download_model(model_id: str, model_cache_dir: Path, revision: str = "main")
 
 def validate_tensor_parallel(tensor_parallel_size: int, auto_tensor_parallel: bool,
                              gpu_memory_utilization: float = 0.90,
-                             model_size_gb: float = 37.5) -> tuple[int, list[int]]:
+                             model_size_gb: float = 16.4) -> tuple[int, list[int]]:
     """Choose a compatible GPU group by available VRAM, not by device enumeration order."""
     inventory = _gpu_inventory()
     if not inventory:
@@ -576,7 +580,7 @@ def validate_tensor_parallel(tensor_parallel_size: int, auto_tensor_parallel: bo
                 for gpu in inventory
             ]
             raise RuntimeError(
-                "No TP size among 1/2/4/8 has enough compatible GPU VRAM for the FP8 checkpoint "
+                "No TP size among 1/2/4/8 has enough compatible GPU VRAM for the selected INT4 checkpoint "
                 "and runtime headroom. Detected devices: " + "; ".join(details)
             )
     else:
@@ -609,7 +613,7 @@ def validate_tensor_parallel(tensor_parallel_size: int, auto_tensor_parallel: bo
 def run_plan(model_id: str, model_path: Path, max_model_len: int,
              tensor_parallel_size: int, auto_tensor_parallel: bool,
              gpu_memory_utilization: float, max_num_seqs: int,
-             quantization: str = "fp8") -> str:
+             quantization: str = "compressed-tensors") -> str:
     if max_num_seqs < 1:
         raise ValueError("MAX_NUM_SEQS must be >= 1.")
     info = verify_model_config(model_path, model_id, max_model_len, quantization)
@@ -676,8 +680,9 @@ def launch_vllm(model_id: str, model_path: Path, max_model_len: int,
     command = ["vllm", "serve", str(model_path), "--served-model-name", model_id, "--host", "127.0.0.1", "--port", str(api_port),
                "--tensor-parallel-size", str(tp), "--max-model-len", str(max_model_len),
                "--gpu-memory-utilization", str(gpu_memory_utilization), "--max-num-seqs", str(max_num_seqs),
-               "--quantization", quantization, "--reasoning-parser", "qwen3", "--enable-auto-tool-choice",
-               "--tool-call-parser", "qwen3_coder", "--language-model-only", "--disable-log-requests"]
+               "--dtype", "half", "--enforce-eager", "--quantization", quantization,
+               "--reasoning-parser", "qwen3", "--enable-auto-tool-choice",
+               "--tool-call-parser", "qwen3_coder", "--disable-log-requests"]
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, gpu_ids))
     # vLLM reads VLLM_API_KEY directly; never place the secret in process arguments.
@@ -1406,7 +1411,7 @@ def upload_runtime_cache(username: str, slug: str, env: dict[str, str], force: b
 def opencode_config_snippet(public_url: str, model_id: str,
                             provider_package: str = "@opencode/ai/providers/openai-compatible") -> str:
     """Generate the current OpenCode custom-provider schema with a stable model alias."""
-    model_alias = "qwen3-6-35b-a3b-fp8"
+    model_alias = "qwen3-8-27b-awq-int4"
     provider = {
         "name": "Kaggle vLLM",
         "package": provider_package,
@@ -1416,10 +1421,10 @@ def opencode_config_snippet(public_url: str, model_id: str,
         },
         "models": {
             model_alias: {
-                "name": "Qwen3.6 35B A3B FP8",
+                "name": "Qwen3.8 27B AWQ INT4",
                 "modelID": model_id,
                 "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-                "limit": {"context": 65536, "output": 8192},
+                "limit": {"context": 8192, "output": 4096},
             }
         },
     }
