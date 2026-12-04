@@ -806,7 +806,7 @@ def ollama_gpu_preflight(model_size_gb: float = OLLAMA_MODEL_SIZE_GB) -> dict[st
             "model_size_estimate_gb": model_size_gb, "placement": "automatic; runtime verification required"}
 
 
-def verify_ollama_gpu_allocation(minimum_memory_mib: int = 256) -> dict[str, Any]:
+def verify_ollama_gpu_allocation(minimum_memory_mib: int = 1024) -> dict[str, Any]:
     """Verify the Ollama runner has a compute allocation on each of the first two GPUs."""
     import requests
     ps = requests.get(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/ps", timeout=15)
@@ -1065,12 +1065,15 @@ def ollama_dashboard_chat(message: str, port: int = OLLAMA_PORT,
     payload = {"model": OLLAMA_MODEL_ALIAS, "messages": messages, "stream": True,
                "options": {"num_ctx": OLLAMA_CONTEXT, "num_predict": 2048}}
     started = time.monotonic()
-    response = requests.post(f"http://{OLLAMA_HOST}:{port}/api/chat", json=payload,
-                             stream=True, timeout=(15, 600))
-    response.raise_for_status()
+    _OLLAMA_LAST_GENERATION.clear()
+    _OLLAMA_LAST_GENERATION.update({"request_status": "running", "started_at": time.time()})
+    response = None
     pieces, final = [], {}
     first_token_at = None
     try:
+        response = requests.post(f"http://{OLLAMA_HOST}:{port}/api/chat", json=payload,
+                                 stream=True, timeout=(15, 600))
+        response.raise_for_status()
         for raw in response.iter_lines(decode_unicode=True):
             if not raw:
                 continue
@@ -1084,10 +1087,17 @@ def ollama_dashboard_chat(message: str, port: int = OLLAMA_PORT,
                     on_token(piece)
             if row.get("done"):
                 final = row
+    except Exception as exc:
+        _OLLAMA_LAST_GENERATION.clear()
+        _OLLAMA_LAST_GENERATION.update({"request_status": "failed", "error": redact(str(exc))[:300]})
+        raise
     finally:
-        response.close()
+        if response is not None:
+            response.close()
     answer = "".join(pieces)
     if not answer:
+        _OLLAMA_LAST_GENERATION.clear()
+        _OLLAMA_LAST_GENERATION.update({"request_status": "failed", "error": "Ollama returned an empty response."})
         raise RuntimeError("Ollama returned an empty streamed response.")
     output_count, output_ns = final.get("eval_count"), final.get("eval_duration")
     prompt_count, prompt_ns = final.get("prompt_eval_count"), final.get("prompt_eval_duration")
@@ -1103,9 +1113,6 @@ def ollama_dashboard_chat(message: str, port: int = OLLAMA_PORT,
         "time_to_first_token_seconds": round(first_token_at - started, 4) if first_token_at else None,
         "request_status": "completed", "source": "Ollama /api/chat streaming response"})
     return answer
-
-
-
 
 
 def ollama_dashboard_status(port: int = OLLAMA_PORT, session_token: str = "") -> dict[str, Any]:
