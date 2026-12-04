@@ -1,44 +1,50 @@
-# Kaggle setup — full checklist
+# Kaggle setup — vLLM Qwen3.6 launcher
 
-The quickest entry point is the **Open in Kaggle** badge at the top of the [repository README](../README.md). It imports the public notebook into Kaggle; it cannot grant access to private datasets or secrets.
+The **Open in Kaggle** badge in the [repository README](../README.md) imports the existing notebook. It does not grant access to private datasets or Secrets.
 
-## First run: download and cache
+## First run
 
-- [ ] Open `notebooks/Strata_Kaggle_Launcher.ipynb` in Kaggle using the badge or **New Notebook → Load from URL**.
-- [ ] Enable Internet and select an available NVIDIA GPU accelerator. Restart the runtime if Kaggle asks you to.
-- [ ] Add a secret named `KAGGLE_API_TOKEN` under **Add-ons → Secrets** and enable notebook access.
-- [ ] In the configuration cell, replace `your-kaggle-username` and choose a Strata-supported `MODEL_FAMILY` and `MODEL_VARIANT`.
-- [ ] Start with the default `gyro / gyro-s` example if you want to reproduce the setup documented in this repo.
-- [ ] Review the model license. Keep `I_CONFIRM_MODEL_LICENSE_AND_PRIVATE_STORAGE = False` until private caching is allowed for your selected model.
-- [ ] Run the notebook cells from top to bottom; review the Strata plan before the large download.
-- [ ] Confirm local health says the model is loaded, and verify unauthenticated requests are rejected (401/403) before using a public tunnel.
-- [ ] After the authenticated chat test succeeds, run the cache-upload cell. The helper uploads model data only when the explicit license confirmation is true and uploads the runtime to a separate private dataset.
-- [ ] Wait for Kaggle to finish processing both dataset uploads before ending the session.
+- [ ] Import `notebooks/Strata_Kaggle_Launcher.ipynb` from this repository.
+- [ ] Enable Internet and select a compatible NVIDIA GPU accelerator.
+- [ ] Add a Kaggle Secret named `KAGGLE_API_TOKEN` and enable notebook access.
+- [ ] Set `KAGGLE_USERNAME` in the configuration cell.
+- [ ] Keep the default official checkpoint `Qwen/Qwen3.6-35B-A3B-FP8` unless you intentionally change both model ID and compatibility settings.
+- [ ] Review the model license. Keep `I_CONFIRM_MODEL_LICENSE_AND_PRIVATE_STORAGE = False` until private model caching is permitted.
+- [ ] Run the notebook from top to bottom and review the GPU/TP launch plan.
+- [ ] Confirm local health and API-key authentication before exposing the server through Cloudflare.
+- [ ] Confirm the public endpoint rejects unauthenticated requests and a real authenticated chat completion succeeds.
 
-## Returning run: restore caches
+## Hardware and TP validation
 
-- [ ] Start a fresh session using the same notebook.
-- [ ] Enable Internet/GPU and grant the notebook access to `KAGGLE_API_TOKEN`.
-- [ ] Use **Add Input** to attach your own model cache and runtime cache datasets. The cache names are printed by the notebook configuration cell.
-- [ ] Keep the Kaggle username, model family and variant consistent with the attached cache names.
-- [ ] Run the notebook from top to bottom.
-- [ ] Confirm `Runtime cache restored: True` and `Model cache restored: True` before launching Strata.
-- [ ] Confirm the runtime checksum, health check and authenticated public API test all pass.
+The FP8 checkpoint is approximately 37.5 GB before vLLM runtime and KV-cache memory. The helper checks the selected GPU count, compute capability and per-GPU VRAM. It supports TP sizes 1, 2, 4 and 8 where the hardware and memory check pass.
 
-## Why does Add Input show a download?
+- Automatic mode selects a compatible TP size from the visible GPUs.
+- Manual mode uses the exact requested TP size.
+- If manual TP=2/4/8 cannot fit or the GPU count is insufficient, the helper stops with an error.
+- The helper does not silently downgrade TP, switch quantization or substitute a different model.
 
-Attaching a dataset makes files available to a new Kaggle runtime. Kaggle may show a notification such as `Downloaded 14/16 files: ... GiB / ... GiB`; that's the input data being staged from your Kaggle Dataset storage into the session, not a download from the original model host.
+vLLM can use FP8 checkpoints as weight-only W8A16 on supported Turing/Ampere hardware, while native FP8 compute is available on newer architectures. Kernel availability still depends on the exact vLLM/CUDA build. Two 16-GB T4 GPUs do not provide enough aggregate VRAM for the 37.5-GB checkpoint plus runtime overhead.
 
-The notebook defaults to `MODEL_RESTORE_MODE = "copy"` for this tutorial. It copies model files to `/root/strata-local`, which uses extra restore time and disk space but may improve local reads. Set `MODEL_RESTORE_MODE = "symlink"` to avoid the second local copy; reads from Kaggle's input mount may be slower. Kaggle still stages the attached dataset into a new session in either mode.
+## Returning sessions: restore caches
 
-No restore mode eliminates Kaggle's input staging or guarantees instant startup. The cache prevents the original-source model download when the attached files match the requested model; it does not turn the dataset into a permanently attached disk across all sessions.
+- [ ] Attach your private model cache and environment cache using **Add Input**.
+- [ ] Keep the model ID and dataset slug consistent with the configuration.
+- [ ] Run the notebook in order.
+- [ ] Confirm the model-cache manifest, file sizes and SHA-256 checks.
+- [ ] Confirm the checkpoint architecture/tokenizer and vLLM version checks pass.
+- [ ] Confirm the TP plan and authenticated API checks pass.
 
-## Manual account steps
+Model cache restore supports `copy` and `symlink` modes. Kaggle still stages the attached dataset into the session either way; symlink mode only avoids the second local copy.
 
-Kaggle controls GPU selection, Internet access, Secrets, dataset visibility, and dataset sharing in its UI. The notebook does not create a secret for you or attach datasets on your behalf. Private datasets are only available to their owner and users with access granted by that owner.
+## Private cache upload
 
-## Six-hour monitoring
+Two separate datasets are used:
 
-After launch and successful API verification, run the optional supervision cell. It checks the model health and tunnel/auth boundary for up to six hours. This does not override Kaggle's execution limits, quotas, inactivity behavior, or service failures.
+- `vllm-model-qwen36-35b-a3b-fp8`: Hugging Face model snapshot plus manifest. Upload requires the explicit license confirmation.
+- `vllm-environment-cache`: Python, PyTorch, CUDA, vLLM, GPU and cloudflared metadata. The environment cache does not store a GPU-specific vLLM installation archive.
 
-In `copy` mode, restoration prints live progress (GiB, percentage, completed files, current copy count, throughput, and elapsed time) rather than waiting for several complete files before displaying an update.
+The uploader does not request public visibility. Verify that the datasets remain private in Kaggle.
+
+## Session monitoring
+
+The optional monitor samples local vLLM health, the Prometheus metrics endpoint and NVIDIA GPU state. It does not bypass Kaggle execution limits, GPU quotas, inactivity behavior or infrastructure shutdown.
