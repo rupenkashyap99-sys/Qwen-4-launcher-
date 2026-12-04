@@ -1,6 +1,6 @@
 # Qwen3.6-35B-A3B Coding on Kaggle with Ollama
 
-[![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/rupenkashyap99-sys/Vllm-qwen-launcher/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb)
+[![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/rupenkashyap99-sys/Vllm-qwen-launcher/blob/ollama-qwen35b-64k-migration/notebooks/Strata_Kaggle_Launcher.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Kaggle%20GPU-20BEFF)
 ![Engine](https://img.shields.io/badge/engine-Ollama-111111)
@@ -13,6 +13,7 @@ This branch migrates the existing Kaggle launcher from vLLM to the official Olla
 |---|---|
 | Source model | `qwen3.6:35b-a3b-coding` |
 | Ollama model size | 23–24 GB |
+| Checkpoint format / quantization | GGUF / Q4_K_M |
 | Published native context | 256K |
 | Served alias | `qwen3.6-35b-coding-64k` |
 | Requested context | 65,536 (`num_ctx`) |
@@ -21,7 +22,7 @@ This branch migrates the existing Kaggle launcher from vLLM to the official Olla
 | Public API | Cloudflare Quick Tunnel → gateway only |
 | Client | OpenCode Desktop |
 
-The exact model tag is listed in the [Ollama library](https://ollama.com/library/qwen3.6%3A35b-a3b-coding). Its listed package is approximately 23–24 GB and the model page reports a 256K context window. The notebook sets 65,536 context explicitly in a Modelfile and verifies the resulting Ollama model metadata before serving. <https://ollama.com/library/qwen3.6%3A35b-a3b-coding>
+The exact model tag is listed in the [Ollama library](https://ollama.com/library/qwen3.6%3A35b-a3b-coding). The published package is approximately 23–24 GB, uses the Q4_K_M GGUF quantization, and reports a 256K context window. Before serving, the helper checks the exact tag, GGUF format, Qwen MoE architecture, tokenizer metadata, chat template and quantization; it then sets 65,536 context explicitly in a Modelfile and verifies the resulting Ollama model metadata. <https://ollama.com/library/qwen3.6%3A35b-a3b-coding>
 
 ## Important dual-T4 limitation
 
@@ -51,7 +52,7 @@ Ollama automatically places layers across available GPUs; the old vLLM tensor-pa
 - Set `KAGGLE_USERNAME` in the configuration cell.
 - Keep `I_CONFIRM_MODEL_LICENSE_AND_PRIVATE_STORAGE = False` unless private caching is permitted by the model terms.
 - Run the existing 21 cells in order. The optional monitoring cell can be skipped.
-- The notebook imports its helper from the `main` branch.
+- The notebook currently pins its helper clone to `ollama-qwen35b-64k-migration`. After merging this branch into `main`, update `REPO_BRANCH` in the notebook to `main`.
 
 ## Dashboard and token/s
 
