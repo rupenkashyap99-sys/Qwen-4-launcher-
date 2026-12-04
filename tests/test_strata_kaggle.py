@@ -185,7 +185,8 @@ class VllmKaggleTests(unittest.TestCase):
                 self.assertEqual(command[command.index("--served-model-name") + 1], "org/model")
                 self.assertIn("--tensor-parallel-size", command)
                 self.assertEqual(command[command.index("--tensor-parallel-size") + 1], "2")
-                self.assertEqual(command[command.index("--api-key") + 1], "secret")
+                self.assertNotIn("--api-key", command)
+                self.assertEqual(launch_env["VLLM_API_KEY"], "secret")
 
     def test_opencode_provider_configuration(self):
         value = sk.opencode_config_snippet("https://sample.trycloudflare.com", "Qwen/model")
