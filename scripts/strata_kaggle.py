@@ -66,7 +66,7 @@ def run_command(command: list[str], *, check: bool = True, timeout: int | None =
     if not token:
         raise RuntimeError("Kaggle Secret " + secret_name + " is empty.")
     # Keep credentials outside the saved notebook workspace and never print the token.
-    home = Path("/tmp/devzonex-kaggle-home")
+    home = Path("/tmp/vllm-kaggle-home")
     config = home / ".kaggle"
     config.mkdir(parents=True, exist_ok=True)
     token_path = config / "access_token"
