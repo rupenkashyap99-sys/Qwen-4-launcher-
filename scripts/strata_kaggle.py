@@ -652,6 +652,25 @@ def wait_health(timeout_seconds: int = 900, api_port: int = 8000,
         time.sleep(5)
     raise TimeoutError("vLLM did not become healthy; last result: " + last)
 
+
+def verify_local_api_auth(api_port: int = 8000, expected_model: str | None = None) -> dict[str, Any]:
+    """Require unauthenticated local API rejection before any public tunnel is created."""
+    import requests
+    base = f"http://127.0.0.1:{api_port}"
+    unauth = requests.get(base + "/v1/models", timeout=10)
+    if unauth.status_code not in (401, 403):
+        raise RuntimeError("Local unauthenticated /v1/models returned HTTP " + str(unauth.status_code) + "; refusing to expose the server.")
+    response = requests.get(base + "/v1/models",
+                            headers={"Authorization": "Bearer " + _read_key()}, timeout=15)
+    if not response.ok:
+        raise RuntimeError("Local authenticated /v1/models failed: HTTP " + str(response.status_code))
+    model_ids = [row.get("id") for row in response.json().get("data", []) if isinstance(row, dict)]
+    if expected_model and expected_model not in model_ids:
+        raise RuntimeError("Local vLLM server does not advertise expected model " + expected_model)
+    log("Local API authentication verified; unauthenticated requests are rejected.")
+    return {"unauthenticated_status": unauth.status_code, "authenticated_status": response.status_code,
+            "models": model_ids}
+
 def _extract_tunnel_url(text: str) -> str | None:
     match = re.search(r"https://[A-Za-z0-9-]+\.trycloudflare\.com", text)
     return match.group(0) if match else None
