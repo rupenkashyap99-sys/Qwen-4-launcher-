@@ -1493,10 +1493,12 @@ def start_ollama_server(models_dir: Path | None = None, port: int = OLLAMA_PORT)
                 if len(fields)==2 and fields[1].strip().endswith("ollama serve"):
                     daemon_pid=int(fields[0]);break
             configured=None
+            configured_host=None
             if daemon_pid:
                 try:
                     raw=Path(f"/proc/{daemon_pid}/environ").read_bytes().split(b"\0")
                     configured=next((x.split(b"=",1)[1].decode() for x in raw if x.startswith(b"OLLAMA_MODELS=")),None)
+                    configured_host=next((x.split(b"=",1)[1].decode() for x in raw if x.startswith(b"OLLAMA_HOST=")),None)
                 except Exception:pass
             if not daemon_pid or not configured:
                 raise RuntimeError("An Ollama server already responds on this port, but its model-store path cannot be verified. Stop it explicitly before retrying.")
