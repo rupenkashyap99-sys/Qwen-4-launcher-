@@ -39,6 +39,14 @@ class VllmKaggleTests(unittest.TestCase):
         self.assertIn("PASS only after this desktop command succeeds", cells["opencode"])
         self.assertIn("Qwen/Qwen3.6-35B-A3B-FP8", cells["printconfig"])
 
+    def test_all_notebook_code_cells_are_valid_python(self):
+        notebook_path = Path(__file__).resolve().parents[1] / "notebooks" / "Strata_Kaggle_Launcher.ipynb"
+        notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
+        for index, cell in enumerate(notebook["cells"]):
+            if cell.get("cell_type") == "code":
+                source = "".join(cell.get("source", []))
+                compile(source, f"notebook-cell-{index}", "exec")
+
     def test_notebook_clones_correct_repository(self):
         notebook_path = Path(__file__).resolve().parents[1] / "notebooks" / "Strata_Kaggle_Launcher.ipynb"
         notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
