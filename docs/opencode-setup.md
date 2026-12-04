@@ -1,13 +1,28 @@
-# OpenCode V2 connection
+# OpenCode connection — vLLM
 
-1. Keep Strata and Cloudflare Tunnel running in Kaggle.
-2. Copy the temporary HTTPS URL from the notebook output.
-3. In the Kaggle shell, run `strata launch --show-key` and copy the key privately.
-4. Save the key in a local ignored file: `~/.config/opencode/strata-key.txt`.
-5. Merge the provider object printed by the notebook into the existing `providers` map in `opencode.jsonc`. Do not replace the rest of the config.
-6. Restart OpenCode and select the `strata/<model-id>` model.
-7. Start a fresh OpenCode session after changing provider or context settings.
+1. Keep the Kaggle vLLM server and Cloudflare Quick Tunnel running.
+2. Copy the current HTTPS URL printed by the notebook.
+3. Copy the API key from the final notebook cell privately.
+4. Set the environment variable `VLLM_API_KEY` on the computer running OpenCode.
+5. Merge the generated `vllm-kaggle` provider entry into the existing `provider` object in your OpenCode config. Do not replace unrelated providers.
+6. Use the exact model ID printed by the notebook.
+7. Restart OpenCode and select `vllm-kaggle/Qwen/Qwen3.6-35B-A3B-FP8` (or the exact selected model ID).
+8. Start a fresh OpenCode session after changing provider/context settings.
 
-Keep the key out of GitHub and chat. The Quick Tunnel URL is temporary and changes after tunnel restart.
+The provider uses `@ai-sdk/openai-compatible`, a base URL ending in `/v1`, and the environment reference `{env:VLLM_API_KEY}`.
 
-8. The generated model configuration includes `reasoningEffort: "none"` for the configured model entry.
+## Set the API key
+
+Linux/macOS shell:
+
+```bash
+export VLLM_API_KEY="paste-the-key-locally"
+```
+
+Windows PowerShell for the current session:
+
+```powershell
+$env:VLLM_API_KEY = "paste-the-key-locally"
+```
+
+Do not put the real key in a Git-tracked config file, GitHub issue, screenshot or chat. The Quick Tunnel URL is temporary and changes after a tunnel restart.
