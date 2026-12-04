@@ -493,7 +493,7 @@ def _model_source_args(data_dir: Path, family: str = "", variant: str = "") -> l
     return [str(cached)] if cached else []
 
 def verify_model_config(model_path: Path, model_id: str, max_model_len: int,
-                        quantization: str = "fp8") -> dict[str, Any]:
+                        quantization: str = "compressed-tensors") -> dict[str, Any]:
     config_file, tokenizer_file = model_path / "config.json", model_path / "tokenizer_config.json"
     if not config_file.is_file() or not tokenizer_file.is_file():
         raise RuntimeError("Checkpoint incomplete: config.json and tokenizer_config.json are required.")
