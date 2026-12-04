@@ -11,6 +11,17 @@
 
 The provider uses `@ai-sdk/openai-compatible`, a base URL ending in `/v1`, and the environment reference `{env:VLLM_API_KEY}`.
 
+## Verify the desktop client end-to-end
+
+Run these commands on the same computer and in the same shell environment that launches OpenCode:
+
+```bash
+opencode models vllm-kaggle
+opencode run --model vllm-kaggle/Qwen/Qwen3.6-35B-A3B-FP8 "Reply exactly: OpenCode to Kaggle vLLM connection verified."
+```
+
+PASS only when the model-list command shows the configured model and the run command returns the requested response. This is a separate client-side test: successful Kaggle `/v1/chat/completions` verification does not itself prove that OpenCode can read its config, resolve the provider/model ID, or send the API key.
+
 ## Set the API key
 
 Linux/macOS shell:
