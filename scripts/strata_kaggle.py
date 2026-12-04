@@ -27,6 +27,7 @@ API_KEY_FILE = Path("/tmp/vllm_api_key")
 MODEL_CACHE_FORMAT = "vllm.hf-model-cache.v1"
 RUNTIME_CACHE_FORMAT = "vllm.environment-cache.v1"
 CLOUDFLARED_BIN = Path("/root/.local/bin/cloudflared")
+LAST_SELECTED_GPU_IDS: list[int] = []
 
 
 def log(message: str) -> None:
@@ -658,7 +659,7 @@ def launch_vllm(model_id: str, model_path: Path, max_model_len: int,
                 tensor_parallel_size: int, auto_tensor_parallel: bool,
                 gpu_memory_utilization: float, max_num_seqs: int,
                 quantization: str, api_port: int, api_key: str) -> str:
-    global _VLLM_PROCESS
+    global _VLLM_PROCESS, LAST_SELECTED_GPU_IDS
     if not model_id or not str(model_id).strip():
         raise ValueError("MODEL_ID must be a non-empty Hugging Face repository ID or local model label.")
     if int(max_model_len) < 1:
@@ -669,6 +670,7 @@ def launch_vllm(model_id: str, model_path: Path, max_model_len: int,
         raise ValueError("A non-empty API key is required before starting vLLM.")
     info = verify_model_config(model_path, model_id, max_model_len, quantization)
     tp, gpu_ids = validate_tensor_parallel(tensor_parallel_size, auto_tensor_parallel, gpu_memory_utilization, info["weight_size_gb"])
+    LAST_SELECTED_GPU_IDS = list(gpu_ids)
     if not 1 <= int(api_port) <= 65535:
         raise ValueError("API_PORT must be between 1 and 65535.")
     command = ["vllm", "serve", str(model_path), "--served-model-name", model_id, "--host", "127.0.0.1", "--port", str(api_port),
@@ -686,6 +688,11 @@ def launch_vllm(model_id: str, model_path: Path, max_model_len: int,
                                          stdin=subprocess.DEVNULL, env=env, start_new_session=True, text=True)
     log(f"Started vLLM PID {_VLLM_PROCESS.pid}; logs: {VLLM_LOG}; API key redacted.")
     return str(VLLM_LOG)
+
+def last_selected_gpu_ids() -> list[int]:
+    """Return the physical GPU IDs selected by the most recent vLLM launch."""
+    return list(LAST_SELECTED_GPU_IDS)
+
 
 def install_cloudflared_if_missing() -> None:
     os.environ["PATH"] = str(CLOUDFLARED_BIN.parent) + ":" + os.environ.get("PATH", "")
