@@ -1484,9 +1484,27 @@ def start_ollama_server(models_dir: Path | None = None, port: int = OLLAMA_PORT)
     try:
         import requests
         if requests.get(f"http://{OLLAMA_HOST}:{port}/api/tags", timeout=2).ok:
-            log("Reusing existing loopback Ollama server.")
+            # Never silently reuse a daemon attached to a different model-store directory.
+            process_list=subprocess.run(["ps","-eo","pid,args"],text=True,stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,timeout=5,check=False)
+            daemon_pid=None
+            for line in (process_list.stdout or "").splitlines()[1:]:
+                fields=line.strip().split(None,1)
+                if len(fields)==2 and fields[1].strip().endswith("ollama serve"):
+                    daemon_pid=int(fields[0]);break
+            configured=None
+            if daemon_pid:
+                try:
+                    raw=Path(f"/proc/{daemon_pid}/environ").read_bytes().split(b"\\0")
+                    configured=next((x.split(b"=",1)[1].decode() for x in raw if x.startswith(b"OLLAMA_MODELS=")),None)
+                except Exception:pass
+            if configured and Path(configured).resolve()!=models_dir.resolve():
+                raise RuntimeError("An Ollama daemon is already using a different OLLAMA_MODELS directory: "+configured)
+            log("Reusing existing loopback Ollama server with the configured model store.")
             os.environ.update({k: v for k, v in env.items() if k.startswith("OLLAMA_")})
             return "reused existing Ollama server"
+    except RuntimeError:
+        raise
     except Exception:
         pass
     OLLAMA_LOG.parent.mkdir(parents=True, exist_ok=True)
