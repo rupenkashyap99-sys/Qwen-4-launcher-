@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import platform
-import posixpath
 import re
 import shutil
 import signal
@@ -14,7 +13,6 @@ import queue
 import threading
 import subprocess
 import sys
-import tarfile
 import time
 import secrets
 import importlib.metadata
@@ -298,17 +296,6 @@ def find_attached_dataset(owner: str, slug: str, marker: str | None = None) -> P
             return parent
     return None
 
-
-def safe_extract_runtime(archive: Path, destination: Path) -> None:
-    """Refuse legacy engine archives; GPU-specific Python environments are rebuilt."""
-    raise RuntimeError("Legacy runtime archives are not restored. Install vLLM for the active Kaggle CUDA/PyTorch stack.")
-
-def _remove_existing_path(path: Path) -> None:
-    """Remove a directory/file/symlink safely before atomically installing staged runtime files."""
-    if path.is_symlink() or path.is_file():
-        path.unlink(missing_ok=True)
-    elif path.exists():
-        shutil.rmtree(path)
 
 def restore_runtime_cache(owner: str, slug: str) -> bool:
     """Restore portable environment metadata and cloudflared, never GPU-specific Python binaries."""
