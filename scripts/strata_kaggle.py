@@ -373,7 +373,7 @@ def _copy_verified(
     # Copy mode must materialize symlinked input files into local storage.
     if dst.is_symlink():
         dst.unlink()
-    elif dst.is_file() and dst.stat().st_size == expected:
+    elif dst.is_file() and dst.stat().st_size == expected and _sha256(dst) == _sha256(src):
         if progress_callback:
             progress_callback(0, dst, "complete")
         return expected, False
@@ -446,9 +446,12 @@ def restore_model_cache(owner: str, slug: str, data_dir: Path, workers: int = 8,
             if target.is_symlink():
                 target.unlink()
             elif target.exists():
-                if target.is_file() and target.stat().st_size == size:
+                if target.is_file() and target.stat().st_size == size and _sha256(target) == _sha256(source):
                     continue
-                raise RuntimeError("Restore target contains unexpected content: " + str(target))
+                if target.is_file():
+                    target.unlink()
+                else:
+                    raise RuntimeError("Restore target contains unexpected content: " + str(target))
             target.symlink_to(source.resolve())
         log("Model cache restored using symlinks.")
         return True
