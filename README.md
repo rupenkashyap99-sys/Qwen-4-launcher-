@@ -41,7 +41,7 @@ The default checkpoint is the official `Qwen/Qwen3.6-35B-A3B-FP8` Hugging Face r
 
 - The previous `UD-Q4_K_XL` GGUF is **not** loaded by this vLLM workflow.
 - The checkpoint's native context is 262,144 tokens; this notebook requests 65,536.
-- vLLM supports FP8 checkpoints on Turing/Ampere as weight-only W8A16 where supported by the selected kernels, and native FP8 compute on Ada/Hopper/Blackwell-class hardware.
+- vLLM's current quantization matrix lists Marlin FP8 on Turing and newer, while FP8 W8A8 is listed for Ada/Hopper-class GPUs. When the requested activation scheme is unavailable, vLLM can fall back to weight-only W8A16 and logs a warning; this is not the same execution scheme as native FP8 W8A8.
 - The helper checks compute capability, visible GPU count, per-GPU VRAM, selected TP size and estimated weight/runtime headroom.
 - The official FP8 checkpoint is about 37.5 GB before runtime and KV-cache overhead. Two 16-GB T4 GPUs do not have enough aggregate VRAM for this checkpoint. A larger compatible accelerator configuration is required.
 - Auto TP chooses a compatible value among 1, 2, 4 and 8. Manual TP failures stop the launch; there is no silent fallback.
