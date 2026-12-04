@@ -42,7 +42,7 @@ The default checkpoint is the official `Qwen/Qwen3.6-35B-A3B-FP8` Hugging Face r
 - The previous `UD-Q4_K_XL` GGUF is **not** loaded by this vLLM workflow.
 - The checkpoint's native context is 262,144 tokens; this notebook requests 65,536.
 - vLLM's current quantization matrix lists Marlin FP8 on Turing and newer, while FP8 W8A8 is listed for Ada/Hopper-class GPUs. When the requested activation scheme is unavailable, vLLM can fall back to weight-only W8A16 and logs a warning; this is not the same execution scheme as native FP8 W8A8.
-- The helper checks compute capability, visible GPU count, per-GPU VRAM, selected TP size and estimated weight/runtime headroom.
+- The helper checks compute capability, visible GPU count, currently free per-GPU VRAM, selected TP size and estimated weight/runtime headroom. Auto TP searches GPU combinations and chooses a balanced compatible group instead of assuming the first devices are best.
 - The official FP8 checkpoint is about 37.5 GB before runtime and KV-cache overhead. Two 16-GB T4 GPUs do not have enough aggregate VRAM for this checkpoint. A larger compatible accelerator configuration is required.
 - Auto TP chooses a compatible value among 1, 2, 4 and 8. Manual TP failures stop the launch; there is no silent fallback.
 
@@ -76,18 +76,18 @@ These checks are conservative planning checks, not a substitute for actual Kaggl
 
 ### 2. Run the notebook checks
 
-Run the setup, launch, API-verification, cache and OpenCode-configuration cells in order. The six-hour monitoring cell is optional—skip it until after the endpoint is in use, otherwise it will keep the notebook busy. Review the launch plan before starting vLLM. Wait for local health, API authentication, public tunnel, authenticated generation and GPU-participation checks to pass before connecting OpenCode.
+Run the setup, launch, API-verification, cache and OpenCode-configuration cells in order. The six-hour monitoring cell is optional—skip it until after the endpoint is in use, otherwise it will keep the notebook busy. Review the launch plan before starting vLLM. Wait for local health, API authentication, public tunnel, authenticated generation and GPU-allocation checks to pass before connecting OpenCode. Quick Tunnel startup explicitly uses HTTP/2 over IPv4 to avoid relying on QUIC/UDP egress; failure output includes recent cloudflared logs. This cannot bypass Kaggle Internet or egress restrictions.
 
 ### 3. Verify OpenCode from your desktop
 
 After setting `VLLM_API_KEY` in the same shell/session that launches OpenCode and merging the generated provider object into your existing config, run:
 
 ```bash
-opencode models vllm-kaggle
-opencode run --model vllm-kaggle/Qwen/Qwen3.6-35B-A3B-FP8 "Reply exactly: OpenCode to Kaggle vLLM connection verified."
+opencode models
+opencode run --model vllm-kaggle/qwen3-6-35b-a3b-fp8 "Reply exactly: OpenCode to Kaggle vLLM connection verified."
 ```
 
-The first command must list the configured model; the second must return the requested response. This is a separate desktop-client test and is not proven by the Kaggle-side API smoke test alone. See [OpenCode setup](docs/opencode-setup.md).
+The first command must list vllm-kaggle/qwen3-6-35b-a3b-fp8; the second must return the requested response. This is a separate desktop-client test and is not proven by the Kaggle-side API smoke test alone. See [OpenCode setup](docs/opencode-setup.md).
 
 ### 4. Private cache datasets
 
@@ -102,7 +102,7 @@ Keep both datasets private. The uploader does not request public visibility. Kag
 
 After the public authenticated chat test succeeds:
 
-1. Copy the printed provider JSON into your existing OpenCode config's `provider` map.
+1. Merge the complete generated OpenCode config into your existing `providers` map (preserve unrelated providers and existing settings). The generated config uses OpenCode's current custom-provider schema and a stable model alias.
 2. Set `VLLM_API_KEY` on the computer running OpenCode to the key retrieved in the final notebook cell.
 3. Use the printed `https://…trycloudflare.com/v1` base URL.
 4. Keep the Kaggle runtime and tunnel alive while using the endpoint.
