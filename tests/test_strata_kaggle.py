@@ -44,7 +44,7 @@ class OllamaKaggleTests(unittest.TestCase):
         self.assertIn("verify_ollama_gpu_allocation", source)
         self.assertNotIn("launch_vllm", source)
         self.assertNotIn("install_vllm", source)
-        self.assertIn('REPO_BRANCH = "main"', source)
+        self.assertIn('repo_branch = "main"', source)
 
     def test_helper_module_exposes_ollama_runtime(self):
         self.assertEqual(sk.OLLAMA_PORT, 11434)
