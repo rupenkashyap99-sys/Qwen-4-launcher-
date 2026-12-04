@@ -32,20 +32,13 @@ CLOUDFLARED_BIN = Path("/root/.local/bin/cloudflared")
 
 def log(message: str) -> None:
     print("[vLLM Kaggle] " + redact(str(message)), flush=True)
-    print("[vLLM Kaggle] " + message, flush=True)
-
 
 def redact(text: str) -> str:
-    text = re.sub(r"(?i)(authorization\\s*:\\s*bearer\\s+)\\S+", r"\\1<redacted>", text)
-    text = re.sub(r"(?i)(KAGGLE_API_TOKEN\\s*=\\s*)\\S+", r"\\1<redacted>", text)
-    text = re.sub(r"(?i)(VLLM_API_KEY\\s*=\\s*)\\S+", r"\\1<redacted>", text)
-    text = re.sub(r"(?i)(--api-key\\s+)\\S+", r"\\1<redacted>", text)
-    return text
-    text = re.sub(r"sk-vllm-[A-Za-z0-9._~-]+", "sk-vllm-<redacted>", text)
     text = re.sub(r"(?i)(authorization\s*:\s*bearer\s+)\S+", r"\1<redacted>", text)
     text = re.sub(r"(?i)(KAGGLE_API_TOKEN\s*=\s*)\S+", r"\1<redacted>", text)
+    text = re.sub(r"(?i)(VLLM_API_KEY\s*=\s*)\S+", r"\1<redacted>", text)
+    text = re.sub(r"(?i)(--api-key\s+)\S+", r"\1<redacted>", text)
     return text
-
 
 def run_command(command: list[str], *, check: bool = True, timeout: int | None = None,
                 env: dict[str, str] | None = None, capture: bool = True) -> subprocess.CompletedProcess[str]:
@@ -55,25 +48,10 @@ def run_command(command: list[str], *, check: bool = True, timeout: int | None =
                             timeout=timeout, check=False)
     output = redact((result.stdout or "") if capture else "")
     if output.strip():
-        print(output, end="" if output.endswith("\\n") else "\\n", flush=True)
+        print(output, end="" if output.endswith("\n") else "\n", flush=True)
     if check and result.returncode:
-        raise RuntimeError(f"Command failed ({result.returncode}): {safe_command}\\n{output[-5000:]}")
+        raise RuntimeError(f"Command failed ({result.returncode}): {safe_command}\n{output[-5000:]}")
     return result
-                env: dict[str, str] | None = None, capture: bool = True) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(
-        command, text=True, stdout=subprocess.PIPE if capture else None,
-        stderr=subprocess.STDOUT if capture else None, env=env,
-        timeout=timeout, check=False,
-    )
-    output = (result.stdout or "") if capture else ""
-    safe_output = redact(output)
-    if safe_output.strip():
-        print(safe_output, end="" if safe_output.endswith("\n") else "\n", flush=True)
-    if check and result.returncode != 0:
-        raise RuntimeError("Command failed (" + str(result.returncode) + "): " +
-                           " ".join(command) + "\n" + safe_output[-5000:])
-    return result
-
 
 def kaggle_env(username: str, secret_name: str = "KAGGLE_API_TOKEN") -> dict[str, str]:
     if not username or username.lower().startswith("your-"):
@@ -259,16 +237,6 @@ def run_streaming(command: list[str], *, check: bool = True, timeout: int | None
 
 def _gpu_names() -> list[str]:
     return [gpu["name"] for gpu in _gpu_inventory()]
-    try:
-        result = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
-            text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            timeout=20, check=True,
-        )
-        return [line.strip() for line in result.stdout.splitlines() if line.strip()]
-    except Exception:
-        return []
-
 
 def _gpu_inventory() -> list[dict[str, Any]]:
     query = ["nvidia-smi", "--query-gpu=index,name,memory.total,memory.free,utilization.gpu,memory.used,temperature.gpu,power.draw",
@@ -311,14 +279,9 @@ def hardware_summary() -> dict[str, Any]:
         torch_info = {"available": False, "error": str(exc)}
     return {"platform": platform.platform(), "machine": platform.machine(), "gpu_count": len(inventory),
             "gpu_names": [g["name"] for g in inventory], "gpus": inventory, "torch": torch_info}
-    return {"platform": platform.platform(), "machine": platform.machine(), "gpu_names": _gpu_names()}
-
 
 def default_gpu_list() -> str:
     return ",".join(str(g["index"]) for g in _gpu_inventory())
-    names = _gpu_names()
-    return ",".join(str(i) for i in range(len(names))) if names else "0"
-
 
 def find_attached_dataset(owner: str, slug: str, marker: str | None = None) -> Path | None:
     exact = INPUT_ROOT / owner / slug
@@ -337,83 +300,6 @@ def find_attached_dataset(owner: str, slug: str, marker: str | None = None) -> P
 def safe_extract_runtime(archive: Path, destination: Path) -> None:
     """Refuse legacy engine archives; GPU-specific Python environments are rebuilt."""
     raise RuntimeError("Legacy runtime archives are not restored. Install vLLM for the active Kaggle CUDA/PyTorch stack.")
-    """Safely extract runtime paths, normalizing internal absolute symlinks.
-
-    Runtime archives created from VLLM_ROOT can contain absolute symlinks
-    such as terminal/current -> /root/.local/share/vllm/terminal/<version>.
-    Rewrite those to archive-relative links, but only when the target remains
-    inside VLLM_ROOT and within the same allowed top-level runtime tree.
-    """
-    destination = Path(destination)
-    destination.mkdir(parents=True, exist_ok=True)
-    runtime_root = Path(VLLM_ROOT).absolute()
-
-    with tarfile.open(archive, "r:") as tf:
-        members = tf.getmembers()
-        for member in members:
-            name = PurePosixPath(member.name)
-            if name.is_absolute() or ".." in name.parts:
-                raise RuntimeError("Unsafe path in runtime archive: " + member.name)
-            if not name.parts or name.parts[0] not in {"terminal", "components", "tools"}:
-                raise RuntimeError("Unexpected runtime archive path: " + member.name)
-
-            if not (member.issym() or member.islnk()):
-                continue
-
-            link_text = member.linkname
-            if os.path.isabs(link_text):
-                # Absolute links are only accepted when their target is inside
-                # the known vLLM runtime root. Convert that target back to
-                # a path relative to the archive's top-level tree.
-                absolute_target = Path(os.path.normpath(link_text))
-                try:
-                    archive_target = absolute_target.relative_to(runtime_root)
-                except ValueError as exc:
-                    raise RuntimeError(
-                        "Unsafe absolute link in runtime archive: " + member.name
-                    ) from exc
-
-                resolved = PurePosixPath(archive_target.as_posix())
-                if (
-                    not resolved.parts
-                    or resolved.parts[0] != name.parts[0]
-                    or ".." in resolved.parts
-                ):
-                    raise RuntimeError(
-                        "Unsafe absolute/cross-tree link in runtime archive: "
-                        + member.name
-                    )
-
-                if member.issym():
-                    # Symlinks are relative to the link's containing directory.
-                    member.linkname = posixpath.relpath(
-                        resolved.as_posix(),
-                        start=name.parent.as_posix(),
-                    )
-                else:
-                    # Tar hard-link targets are relative to archive root.
-                    member.linkname = resolved.as_posix()
-                continue
-
-            link = PurePosixPath(link_text)
-            if member.issym():
-                resolved = PurePosixPath(
-                    posixpath.normpath(str(name.parent / link))
-                )
-            else:
-                resolved = PurePosixPath(posixpath.normpath(str(link)))
-            if (
-                not resolved.parts
-                or resolved.parts[0] != name.parts[0]
-                or ".." in resolved.parts
-            ):
-                raise RuntimeError(
-                    "Unsafe cross-tree link in runtime archive: " + member.name
-                )
-
-        tf.extractall(destination, members=members, filter="data")
-
-
 
 def _remove_existing_path(path: Path) -> None:
     """Remove a directory/file/symlink safely before atomically installing staged runtime files."""
@@ -445,115 +331,6 @@ def restore_runtime_cache(owner: str, slug: str) -> bool:
         log("Restored portable cloudflared binary.")
     log("Environment metadata restored; vLLM will be installed/validated for this CUDA runtime.")
     return True
-    ds = find_attached_dataset(owner, slug, "vllm-runtime-cache.bin")
-    if not ds:
-        log("Runtime cache not attached; vLLM will be installed if needed.")
-        return False
-    archive = ds / "vllm-runtime-cache.bin"
-    if not archive.is_file():
-        log("Runtime archive missing; skipping runtime restore.")
-        return False
-    checksum = ds / "vllm-runtime-cache.bin.sha256"
-    if checksum.is_file():
-        expected = checksum.read_text(encoding="utf-8").strip().split()[0]
-        if _sha256(archive) != expected:
-            raise RuntimeError("Runtime cache checksum mismatch; refusing extraction.")
-
-    manifest = ds / "runtime-manifest.json"
-    meta: dict[str, Any] = {}
-    if manifest.is_file():
-        meta = json.loads(manifest.read_text(encoding="utf-8"))
-        if meta.get("machine") and meta["machine"] != platform.machine():
-            log("Runtime machine differs from cached build; skipping cache restore.")
-            return False
-        saved_gpus = meta.get("gpu_names") or []
-        current_gpus = _gpu_names()
-        if saved_gpus and current_gpus and saved_gpus != current_gpus:
-            log("GPU differs from cache; restoring terminal but vLLM may need a compatible engine.")
-
-    # Avoid overwriting an executable currently being used by a vLLM service/CLI.
-    # If the installed runtime matches this cache, reuse it without extracting over it.
-    os.environ["PATH"] = "/root/.local/bin:" + os.environ.get("PATH", "")
-    existing_version = None
-    if shutil.which("vllm"):
-        probe = subprocess.run(["vllm", "--version"], text=True, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, timeout=60, check=False)
-        existing_version = (probe.stdout or "").strip().splitlines()[0] if probe.stdout else None
-    cached_version = str(meta.get("vllm_version", "")).strip()
-    engine_dirs = [str(x) for x in meta.get("engine_dirs", [])]
-    engine_cache_ok = bool(engine_dirs) and all(
-        (VLLM_ROOT / "components" / "engine" / name).is_dir() for name in engine_dirs
-    )
-    if (existing_version and cached_version and existing_version == cached_version
-            and VLLM_BIN.exists() and engine_cache_ok):
-        log("A matching vLLM terminal and engine are already installed; reusing them without extraction to avoid overwriting a busy Python executable.")
-        return True
-
-    if shutil.which("vllm"):
-        log("Stopping any existing vLLM server before replacing its runtime files…")
-        stopped = subprocess.run(["vllm", "launch", "--stop"], text=True,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 timeout=90, check=False)
-        if stopped.stdout and stopped.stdout.strip():
-            print(redact(stopped.stdout), flush=True)
-        # The CLI can report that nothing was running; that is not a failure.
-        time.sleep(1)
-
-    log("Verifying and extracting vLLM runtime cache into a staging directory…")
-    staging_root = Path("/root/.local/share/vllm-restore-staging")
-    if staging_root.exists():
-        shutil.rmtree(staging_root)
-    staging_root.mkdir(parents=True, exist_ok=True)
-    safe_extract_runtime(archive, staging_root)
-
-    staged_terminal = staging_root / "terminal"
-    staged_components = staging_root / "components"
-    if not staged_terminal.is_dir() or not staged_components.is_dir():
-        shutil.rmtree(staging_root, ignore_errors=True)
-        raise RuntimeError("Runtime archive must contain terminal/ and components/ directories.")
-    staged_bin = staged_terminal / "current" / "bin" / "vllm"
-    if not staged_bin.exists():
-        matches = sorted(staged_terminal.glob("*/bin/vllm"))
-        if not matches:
-            shutil.rmtree(staging_root, ignore_errors=True)
-            raise RuntimeError("No vllm executable found in runtime archive.")
-
-    VLLM_ROOT.mkdir(parents=True, exist_ok=True)
-    # Replace only after staging has extracted and validated successfully.
-    for part in ("terminal", "components"):
-        old_path = VLLM_ROOT / part
-        _remove_existing_path(old_path)
-        os.replace(staging_root / part, old_path)
-    staged_tools = staging_root / "tools"
-    if staged_tools.is_dir():
-        tools_root = VLLM_ROOT / "tools"
-        tools_root.mkdir(parents=True, exist_ok=True)
-        for tool in staged_tools.iterdir():
-            target = tools_root / tool.name
-            if target.exists() or target.is_symlink():
-                target.unlink()
-            os.replace(tool, target)
-    shutil.rmtree(staging_root, ignore_errors=True)
-
-    VLLM_BIN.parent.mkdir(parents=True, exist_ok=True)
-    target = VLLM_ROOT / "terminal" / "current" / "bin" / "vllm"
-    if not target.exists():
-        matches = sorted((VLLM_ROOT / "terminal").glob("*/bin/vllm"))
-        if not matches:
-            raise RuntimeError("No vllm executable found in restored runtime cache.")
-        target = matches[-1]
-    VLLM_BIN.unlink(missing_ok=True)
-    VLLM_BIN.symlink_to(target)
-    os.environ["PATH"] = "/root/.local/bin:" + os.environ.get("PATH", "")
-    run_command([str(VLLM_BIN), "--version"], timeout=60)
-    saved_cloudflared = VLLM_ROOT / "tools" / "cloudflared"
-    if saved_cloudflared.is_file() and not CLOUDFLARED_BIN.exists():
-        CLOUDFLARED_BIN.parent.mkdir(parents=True, exist_ok=True)
-        saved_cloudflared.chmod(0o755)
-        CLOUDFLARED_BIN.symlink_to(saved_cloudflared)
-    log("Runtime cache restore completed.")
-    return True
-
 
 def install_vllm_if_missing(env: dict[str, str] | None = None) -> str:
     """Install the official vLLM release required by the Qwen3.6 model card."""
@@ -583,20 +360,6 @@ def install_vllm_if_missing(env: dict[str, str] | None = None) -> str:
         raise RuntimeError("vLLM install completed but CUDA is unavailable.")
     log("Verified vLLM " + version + " / CUDA " + str(torch.version.cuda))
     return version
-    os.environ["PATH"] = "/root/.local/bin:" + os.environ.get("PATH", "")
-    if shutil.which("vllm"):
-        run_command(["vllm", "--version"], timeout=60)
-        return
-    installer = Path("/tmp/vllm-install.sh")
-    run_command(["curl", "-fsSL",
-                 "https://github.com/Niko1221/vLLM/releases/latest/download/install.sh",
-                 "-o", str(installer)], timeout=180)
-    run_command(["sh", str(installer)], timeout=900)
-    os.environ["PATH"] = "/root/.local/bin:" + os.environ.get("PATH", "")
-    if not shutil.which("vllm"):
-        raise RuntimeError("vLLM installer completed but the command is not on PATH.")
-    run_command(["vllm", "--version"], timeout=60)
-
 
 def _copy_verified(
     src: Path,
@@ -697,192 +460,16 @@ def restore_model_cache(owner: str, slug: str, data_dir: Path, workers: int = 8,
             future.result()
     log("Hugging Face model snapshot restored and size-verified.")
     return True
-                        family: str | None = None, variant: str | None = None,
-                        restore_mode: str = "copy") -> bool:
-    """Restore a private cache by copying files locally or symlinking to the Kaggle input mount.
-
-    'copy' duplicates bytes into local storage and reports live byte-level progress.
-    'symlink' avoids the extra local copy but may be slower because the engine reads the dataset mount.
-    Kaggle still has to make attached input dataset files available to the runtime.
-    """
-    if restore_mode not in {"copy", "symlink"}:
-        raise ValueError("restore_mode must be 'copy' or 'symlink'.")
-    ds = find_attached_dataset(owner, slug, "manifest.json")
-    if not ds:
-        log("Model cache not attached; vLLM will download the selected model on first launch.")
-        return False
-    try:
-        manifest = json.loads((ds / "manifest.json").read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise RuntimeError("Cannot read model-cache manifest.") from exc
-    if manifest.get("format") != "devzonex.vllm-model-cache.v1":
-        log("Unrecognized model cache manifest; not restoring it.")
-        return False
-    saved = manifest.get("model", {})
-    if family and saved.get("family") != family:
-        raise RuntimeError("Attached model cache family does not match the selected family.")
-    if variant and saved.get("variant") != variant:
-        raise RuntimeError("Attached model cache variant does not match the selected variant.")
-    entries = manifest.get("files", [])
-    if not entries:
-        raise RuntimeError("Model cache manifest is empty.")
-    total = sum(int(e["size"]) for e in entries)
-    log("Restoring " + str(len(entries)) + " model files (" + f"{total / (1024**3):.2f} GiB" + ") using " + restore_mode + " mode.")
-    data_dir.mkdir(parents=True, exist_ok=True)
-
-    validated: list[tuple[Path, Path, int]] = []
-    for item in entries:
-        rel = PurePosixPath(item["relative_path"])
-        if rel.is_absolute() or ".." in rel.parts:
-            raise RuntimeError("Unsafe path in model manifest: " + str(rel))
-        src = ds / item["dataset_name"]
-        dst = data_dir.joinpath(*rel.parts)
-        size = int(item["size"])
-        if not src.is_file() or src.stat().st_size != size:
-            raise RuntimeError("Model cache file missing or size mismatch: " + item["dataset_name"])
-        validated.append((src, dst, size))
-
-    if restore_mode == "symlink":
-        created = 0
-        already_linked = 0
-        for src, dst, size in validated:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            if dst.is_symlink():
-                try:
-                    if dst.resolve(strict=True) == src.resolve(strict=True) and dst.stat().st_size == size:
-                        already_linked += 1
-                        continue
-                except OSError:
-                    pass
-                # Replace a stale/dangling symlink from a previous mount/session.
-                dst.unlink()
-            elif dst.exists():
-                if dst.is_file() and dst.stat().st_size == size:
-                    # Keep a valid existing local copy rather than replacing it with a link.
-                    continue
-                raise RuntimeError("Restore target already exists with unexpected content: " + str(dst))
-            dst.symlink_to(src.resolve())
-            created += 1
-        log(f"Model cache linked without copying model bytes: {created} links created, {already_linked} already linked.")
-        log("Note: Kaggle still stages the attached input dataset; symlink mode avoids only the extra copy to local storage.")
-        return True
-
-    # Files already present as regular local files count as restored without re-copying.
-    existing = {
-        str(dst): (dst, size)
-        for _src, dst, size in validated
-        if not dst.is_symlink() and dst.is_file() and dst.stat().st_size == size
-    }
-    state: dict[str, Any] = {
-        "progress_bytes": sum(size for _dst, size in existing.values()),
-        "copied_bytes": 0,
-        "completed": set(existing),
-        "active": set(),
-        "last_report_time": 0.0,
-        "last_report_bytes": 0,
-        "printed": False,
-    }
-    state_lock = threading.Lock()
-    started_at = time.monotonic()
-    report_interval = 1.5
-    report_byte_interval = 512 * 1024 * 1024
-    total_files = len(validated)
-
-    def progress_callback(delta: int, dst: Path, event: str) -> None:
-        now = time.monotonic()
-        with state_lock:
-            key = str(dst)
-            if event == "start":
-                state["active"].add(key)
-            elif event == "progress":
-                state["progress_bytes"] += delta
-                state["copied_bytes"] += delta
-            elif event == "complete":
-                state["active"].discard(key)
-                state["completed"].add(key)
-
-            is_finished = (
-                state["progress_bytes"] >= total
-                and len(state["completed"]) >= total_files
-                and not state["active"]
-            )
-            should_report = (
-                not state["printed"]
-                or now - state["last_report_time"] >= report_interval
-                or state["progress_bytes"] - state["last_report_bytes"] >= report_byte_interval
-                or is_finished
-            )
-            if not should_report:
-                return
-
-            elapsed_seconds = max(now - started_at, 0.001)
-            elapsed = int(elapsed_seconds)
-            elapsed_text = f"{elapsed // 3600:02d}:{(elapsed % 3600) // 60:02d}:{elapsed % 60:02d}"
-            percent = 100.0 if total == 0 else min(100.0, 100 * state["progress_bytes"] / total)
-            speed_mib_s = state["copied_bytes"] / (1024 ** 2) / elapsed_seconds
-            progress_text = (
-                f"[vLLM Kaggle] Model restore: "
-                f"{state['progress_bytes'] / (1024 ** 3):.2f}/{total / (1024 ** 3):.2f} GiB "
-                f"({percent:.1f}%) | {len(state['completed'])}/{total_files} files complete "
-                f"| {len(state['active'])} copying | {speed_mib_s:.1f} MiB/s "
-                f"| {elapsed_text} elapsed"
-            )
-            print("\r" + progress_text, end="", flush=True)
-            state["last_report_time"] = now
-            state["last_report_bytes"] = state["progress_bytes"]
-            state["printed"] = True
-
-    try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [
-                pool.submit(_copy_verified, src, dst, progress_callback)
-                for src, dst, _size in validated
-            ]
-            for future in concurrent.futures.as_completed(futures):
-                future.result()
-    finally:
-        if state["printed"]:
-            print(flush=True)
-
-    log("Model cache copied into local storage and size-verified.")
-    return True
-
-
 
 def _cached_model_path(data_dir: Path, family: str = "", variant: str = "") -> Path | None:
     """Return a local HF model snapshot only when config and tokenizer metadata exist."""
     if (data_dir / "config.json").is_file() and (data_dir / "tokenizer_config.json").is_file():
         return data_dir
     return None
-    """Find a compatible-looking local GGUF to prevent vLLM redownloading restored models."""
-    models_dir = data_dir / "models"
-    if not models_dir.is_dir():
-        return None
-    files = [p for p in models_dir.rglob("*.gguf") if p.is_file() and not p.name.endswith(".part")]
-    if not files:
-        return None
-    expected_folder = (family + "-" + variant).lower().replace("_", "-")
-    matching = [p for p in files if expected_folder in p.parent.as_posix().lower().replace("_", "-")]
-    if matching:
-        return max(matching, key=lambda p: p.stat().st_size).parent
-    parent_dirs = {p.parent for p in files}
-    if len(parent_dirs) == 1:
-        return next(iter(parent_dirs))
-    raise RuntimeError(
-        "Multiple cached GGUF model folders were found under " + str(models_dir) +
-        ". Keep one selected model in this cache or choose a dedicated MODEL_DATA_DIR."
-    )
-
 
 def _model_source_args(data_dir: Path, family: str = "", variant: str = "") -> list[str]:
     cached = _cached_model_path(data_dir, family, variant)
     return [str(cached)] if cached else []
-    cached = _cached_model_path(data_dir, family, variant)
-    if cached:
-        log("Using local model files at " + str(cached) + " (avoiding a new model download).")
-        return ["--model-path", str(cached)]
-    return ["--data-dir", str(data_dir)]
-
 
 def verify_model_config(model_path: Path, model_id: str, max_model_len: int,
                         quantization: str = "fp8") -> dict[str, Any]:
@@ -927,19 +514,19 @@ def validate_tensor_parallel(tensor_parallel_size: int, auto_tensor_parallel: bo
         raise RuntimeError("No visible NVIDIA GPUs detected.")
     if not 0.1 <= gpu_memory_utilization <= 0.98:
         raise ValueError("GPU_MEMORY_UTILIZATION must be between 0.10 and 0.98.")
-    for gpu in inventory:
-        capability = gpu.get("compute_capability")
-        if not capability or tuple(map(int, capability.split("."))) < (7, 5):
-            raise RuntimeError(f"GPU {gpu['index']} ({gpu['name']}) has compute capability {capability}; official FP8 checkpoint requires SM 8.9+.")
     def fits(tp: int) -> bool:
         if tp not in (1, 2, 4, 8) or tp > len(inventory):
             return False
+        selected = inventory[:tp]
+        if any(not g.get("compute_capability") or tuple(map(int, g["compute_capability"].split("."))) < (7, 5)
+               for g in selected):
+            return False
         required = (model_size_gb * 1024 / tp) / gpu_memory_utilization * 1.10
-        return all(g["memory_total_mib"] >= required for g in inventory[:tp])
+        return all(g["memory_total_mib"] >= required for g in selected)
     if auto_tensor_parallel:
         choices = [tp for tp in (1, 2, 4, 8) if tp <= len(inventory) and fits(tp)]
         if not choices:
-            raise RuntimeError("No TP size among 1/2/4/8 has enough compatible VRAM for the FP8 checkpoint and runtime overhead.")
+            raise RuntimeError("No TP size among 1/2/4/8 has enough compatible GPU VRAM for the FP8 checkpoint and runtime overhead.")
         selected = min(choices)
     else:
         if tensor_parallel_size not in (1, 2, 4, 8):
@@ -966,23 +553,10 @@ def run_plan(model_id: str, model_path: Path, max_model_len: int,
                        "tensor_parallel_size": tp, "gpu_ids": gpu_ids, "max_model_len": max_model_len,
                        "gpu_memory_utilization": gpu_memory_utilization, "max_num_seqs": max_num_seqs,
                        "quantization": quantization}, indent=2)
-             gpu_list: str, data_dir: Path) -> str:
-    cmd = ["vllm", "launch", "--plan", "--family", family, "--model", variant,
-           *_model_source_args(data_dir, family, variant), "--context", context, "--vision", vision,
-           "--mtp", "off", "--tune", "skip", "--access", "cloudflare",
-           "--port", "8080", "--gpu", gpu_list]
-    result = run_streaming(cmd, timeout=300, check=False,
-                           heartbeat_interval=15, heartbeat_label="vLLM launch plan",
-                           progress_paths=[data_dir, VLLM_ROOT / "components"])
-    output = result.stdout or ""
-    if result.returncode:
-        raise RuntimeError("vLLM plan failed. Choose a supported family/model variant.")
-    return output
-
 
 def ensure_api_key(value: str | None = None) -> str:
     key = (value or os.environ.get("VLLM_API_KEY") or "").strip() or secrets.token_urlsafe(32)
-    API_KEY_FILE.write_text(key + "\\n", encoding="utf-8")
+    API_KEY_FILE.write_text(key + "\n", encoding="utf-8")
     API_KEY_FILE.chmod(0o600)
     os.environ["VLLM_API_KEY"] = key
     return key
@@ -1021,20 +595,6 @@ def launch_vllm(model_id: str, model_path: Path, max_model_len: int,
                                          stdin=subprocess.DEVNULL, env=env, start_new_session=True, text=True)
     log(f"Started vLLM PID {_VLLM_PROCESS.pid}; logs: {VLLM_LOG}; API key redacted.")
     return str(VLLM_LOG)
-                  gpu_list: str, data_dir: Path) -> str:
-    cmd = ["vllm", "launch", "--family", family, "--model", variant,
-           *_model_source_args(data_dir, family, variant), "--context", context, "--vision", vision,
-           "--mtp", "off", "--tune", "skip", "--access", "cloudflare",
-           "--port", "8080", "--gpu", gpu_list, "--yes", "--no-tui"]
-    log("Launching vLLM. First-time model/engine downloads may take a while.")
-    result = run_streaming(cmd, timeout=3600, check=False,
-                           heartbeat_interval=20, heartbeat_label="vLLM model/engine launch",
-                           progress_paths=[data_dir, VLLM_ROOT / "components"])
-    output = result.stdout or ""
-    if result.returncode:
-        raise RuntimeError("vLLM launch failed. Inspect the redacted output above.")
-    return output
-
 
 def install_cloudflared_if_missing() -> None:
     os.environ["PATH"] = str(CLOUDFLARED_BIN.parent) + ":" + os.environ.get("PATH", "")
@@ -1051,27 +611,6 @@ def install_cloudflared_if_missing() -> None:
                  "-o", str(CLOUDFLARED_BIN)], timeout=600)
     CLOUDFLARED_BIN.chmod(0o755)
     run_command([str(CLOUDFLARED_BIN), "--version"], timeout=60)
-    os.environ["PATH"] = "/root/.local/bin:" + os.environ.get("PATH", "")
-    if shutil.which("cloudflared"):
-        return
-    cached = VLLM_ROOT / "tools" / "cloudflared"
-    CLOUDFLARED_BIN.parent.mkdir(parents=True, exist_ok=True)
-    if cached.is_file():
-        cached.chmod(0o755)
-        CLOUDFLARED_BIN.unlink(missing_ok=True)
-        CLOUDFLARED_BIN.symlink_to(cached)
-        return
-    machine = platform.machine().lower()
-    asset = {"x86_64": "cloudflared-linux-amd64", "amd64": "cloudflared-linux-amd64",
-             "aarch64": "cloudflared-linux-arm64", "arm64": "cloudflared-linux-arm64"}.get(machine)
-    if not asset:
-        raise RuntimeError("Unsupported cloudflared architecture: " + machine)
-    run_command(["curl", "-fL", "--retry", "3",
-                 "https://github.com/cloudflare/cloudflared/releases/latest/download/" + asset,
-                 "-o", str(CLOUDFLARED_BIN)], timeout=600)
-    CLOUDFLARED_BIN.chmod(0o755)
-    run_command([str(CLOUDFLARED_BIN), "--version"], timeout=60)
-
 
 def _read_key() -> str:
     key = os.environ.get("VLLM_API_KEY", "").strip()
@@ -1080,14 +619,6 @@ def _read_key() -> str:
     if not key:
         raise RuntimeError("vLLM API key is unavailable; run ensure_api_key().")
     return key
-    result = subprocess.run(["vllm", "launch", "--show-key"], text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            timeout=60, check=True)
-    match = re.search(r"sk-vllm-[A-Za-z0-9._~-]+", result.stdout or "")
-    if not match:
-        raise RuntimeError("Could not safely identify the vLLM API key.")
-    return match.group(0)
-
 
 def wait_health(timeout_seconds: int = 900, api_port: int = 8000,
                 expected_model: str | None = None) -> dict[str, Any]:
@@ -1098,7 +629,7 @@ def wait_health(timeout_seconds: int = 900, api_port: int = 8000,
         process = globals().get("_VLLM_PROCESS")
         if process is not None and process.poll() is not None:
             tail = VLLM_LOG.read_text(encoding="utf-8", errors="replace")[-4000:] if VLLM_LOG.exists() else ""
-            raise RuntimeError("vLLM exited during startup. Recent logs:\\n" + redact(tail))
+            raise RuntimeError("vLLM exited during startup. Recent logs:\n" + redact(tail))
         try:
             health = requests.get(base + "/health", timeout=5)
             if health.ok:
@@ -1117,28 +648,6 @@ def wait_health(timeout_seconds: int = 900, api_port: int = 8000,
             last = str(exc)
         time.sleep(5)
     raise TimeoutError("vLLM did not become healthy; last result: " + last)
-    import requests
-    deadline, last = time.time() + timeout_seconds, "no response"
-    while time.time() < deadline:
-        try:
-            response = requests.get("http://127.0.0.1:8080/health", timeout=5)
-            if response.ok:
-                body = response.json()
-                if body.get("loaded") is True:
-                    if not body.get("api_key"):
-                        raise RuntimeError("vLLM has no API-key protection; refusing a public tunnel.")
-                    log("vLLM health is OK; model=" + str(body.get("model")))
-                    return body
-                last = "model not loaded yet"
-            else:
-                last = "HTTP " + str(response.status_code)
-        except RuntimeError:
-            raise
-        except Exception as exc:
-            last = str(exc)
-        time.sleep(5)
-    raise TimeoutError("vLLM did not become healthy; last result: " + last)
-
 
 def _extract_tunnel_url(text: str) -> str | None:
     match = re.search(r"https://[A-Za-z0-9-]+\.trycloudflare\.com", text)
@@ -1183,38 +692,6 @@ def start_quick_tunnel(existing_url: str | None = None, log_path: Path | None = 
             except Exception:
                 pass
     raise RuntimeError("No reachable trycloudflare.com URL appeared; inspect " + str(log_path))
-    if existing_url:
-        log("Using HTTPS URL printed by vLLM.")
-        return existing_url
-    install_cloudflared_if_missing()
-    log_path = log_path or (WORKING / "cloudflared.log")
-    if log_path.exists():
-        previous = _extract_tunnel_url(log_path.read_text(encoding="utf-8", errors="replace"))
-        try:
-            import requests
-            if previous and requests.get(previous + "/health", timeout=8).status_code in (200, 401, 403):
-                log("Reusing URL from the existing Cloudflare log.")
-                return previous
-        except Exception:
-            pass
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    with log_path.open("w", encoding="utf-8") as output:
-        process = subprocess.Popen(
-            [str(CLOUDFLARED_BIN), "tunnel", "--no-autoupdate",
-             "--url", "http://127.0.0.1:8080"],
-            stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            start_new_session=True, text=True,
-        )
-    for _ in range(60):
-        time.sleep(2)
-        if process.poll() is not None:
-            raise RuntimeError("cloudflared exited early; inspect " + str(log_path))
-        url = _extract_tunnel_url(log_path.read_text(encoding="utf-8", errors="replace"))
-        if url:
-            log("Cloudflare Quick Tunnel started. URL: " + url)
-            return url
-    raise RuntimeError("No trycloudflare.com URL appeared. Inspect " + str(log_path))
-
 
 def verify_public_endpoint(public_url: str, expected_model: str | None = None) -> dict[str, Any]:
     import requests
@@ -1243,87 +720,6 @@ def verify_public_endpoint(public_url: str, expected_model: str | None = None) -
     print("OpenAI-compatible base URL:", base + "/v1")
     return {"model_id": model_id, "url": base, "unauthenticated_status": unauth.status_code,
             "authenticated_status": chat.status_code, "generated_response": str(answer)[:500]}
-    import requests
-    base, key = public_url.rstrip("/"), _read_key()
-    unauth = requests.get(base + "/v1/models", timeout=20)
-    if unauth.status_code not in (401, 403):
-        raise RuntimeError("Unauthenticated /v1/models returned HTTP " + str(unauth.status_code) +
-                           "; expected 401/403. Stop the tunnel and secure the server.")
-    headers = {"Authorization": "Bearer " + key}
-    response = requests.get(base + "/v1/models", headers=headers, timeout=30)
-    if not response.ok:
-        raise RuntimeError("Authenticated /v1/models failed: HTTP " + str(response.status_code) +
-                           ": " + redact(response.text[:1000]))
-    rows = response.json().get("data", [])
-    available = [x.get("id") for x in rows if isinstance(x, dict) and x.get("id")]
-    model_id = expected_model if expected_model in available else (available[0] if available else expected_model)
-    if not model_id:
-        raise RuntimeError("vLLM did not advertise a model ID from /v1/models.")
-    log("Unauthenticated request rejected with HTTP " + str(unauth.status_code) + ".")
-    log("Sending short authenticated generation test…")
-    chat = requests.post(
-        base + "/v1/chat/completions", headers={**headers, "Content-Type": "application/json"},
-        json={"model": model_id, "messages": [{"role": "user", "content": "Reply with exactly: vLLM connection working."}],
-              "max_tokens": 32, "reasoning_effort": "none", "stream": False},
-        timeout=240,
-    )
-    if not chat.ok:
-        raise RuntimeError("Authenticated chat test failed: HTTP " + str(chat.status_code) + ": " + redact(chat.text[:1500]))
-    body = chat.json()
-    choices = body.get("choices", [])
-    answer = choices[0].get("message", {}).get("content", "") if choices else ""
-    if isinstance(answer, list):
-        answer = "".join(part.get("text", "") for part in answer if isinstance(part, dict))
-    print("Authenticated test response: " + str(answer))
-    print("OpenCode base URL: " + base + "/v1")
-    print("API key was not printed. Retrieve it privately using: vllm launch --show-key")
-    return {"model_id": model_id, "url": base, "unauthenticated_status": unauth.status_code,
-            "authenticated_status": chat.status_code}
-
-
-
-
-def verify_tensor_parallel_participation(gpu_ids: list[int], minimum_memory_mib: int = 1024) -> dict[str, Any]:
-    """Confirm every selected GPU has a real model allocation after a successful request."""
-    inventory = {gpu["index"]: gpu for gpu in _gpu_inventory()}
-    missing = [index for index in gpu_ids if index not in inventory]
-    if missing:
-        raise RuntimeError("Selected GPU(s) disappeared after launch: " + str(missing))
-    underused = [index for index in gpu_ids if inventory[index]["memory_used_mib"] < minimum_memory_mib]
-    if underused:
-        raise RuntimeError("Tensor-parallel participation could not be confirmed on GPU(s): " + str(underused))
-    result = {str(index): {"name": inventory[index]["name"],
-                           "memory_used_mib": inventory[index]["memory_used_mib"],
-                           "utilization_percent": inventory[index]["utilization_percent"]}
-              for index in gpu_ids}
-    log("Tensor parallel GPU allocations verified: " + json.dumps(result))
-    return result
-
-
-def read_vllm_metrics(api_port: int = 8000) -> dict[str, Any]:
-    """Read actual Prometheus metrics; missing metrics are omitted, never reported as zero."""
-    import requests
-    response = requests.get(f"http://127.0.0.1:{api_port}/metrics",
-                            headers={"Authorization": "Bearer " + _read_key()}, timeout=10)
-    if not response.ok:
-        raise RuntimeError("vLLM /metrics returned HTTP " + str(response.status_code))
-    wanted = ("prompt_tokens_total", "generation_tokens_total", "request_success_total",
-              "time_to_first_token_seconds_sum", "time_per_output_token_seconds_sum",
-              "kv_cache_usage_perc", "num_requests_running", "num_requests_waiting")
-    metrics: dict[str, Any] = {}
-    for line in response.text.splitlines():
-        if not line or line.startswith("#"):
-            continue
-        match = re.match(r"([^ {]+)(?:\\{[^}]*\\})?\\s+([-+0-9.eE]+)", line)
-        if not match:
-            continue
-        name, raw = match.groups()
-        if any(name.endswith(suffix) for suffix in wanted):
-            try:
-                metrics[name] = float(raw)
-            except ValueError:
-                continue
-    return {"available": bool(metrics), "metrics": metrics, "source": "/metrics"}
 
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
@@ -1414,68 +810,12 @@ def upload_model_cache(data_dir: Path, username: str, slug: str, family: str, va
                         "size": path.stat().st_size, "sha256": _sha256(path)})
     manifest = {"format": MODEL_CACHE_FORMAT, "model_id": model_id, "revision": variant or "main",
                 "files": entries, "total_bytes": sum(x["size"] for x in entries)}
-    (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\\n", encoding="utf-8")
+    (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     _write_dataset_metadata(stage, username, slug, "Private vLLM Hugging Face Model Cache",
                             "Private Hugging Face checkpoint cache for " + model_id + "; keep private.")
     log(f"Preparing {len(entries)} files ({manifest['total_bytes']/(1024**3):.2f} GiB) for private upload.")
     _upload_create_or_version(stage, username, slug, env, "Update vLLM model cache: " + model_id)
     return True
-                       env: dict[str, str], license_confirmed: bool, force: bool = False) -> bool:
-    if not license_confirmed:
-        log("Skipped model upload. Confirm the model terms and enable the explicit license flag first.")
-        return False
-    attached = find_attached_dataset(username, slug, "manifest.json")
-    if attached and not force:
-        try:
-            old = json.loads((attached / "manifest.json").read_text(encoding="utf-8"))
-            if (old.get("format") == "devzonex.vllm-model-cache.v1"
-                    and old.get("model") == {"family": family, "variant": variant}):
-                old_entries = old.get("files", [])
-                cache_matches = bool(old_entries)
-                for item in old_entries:
-                    rel = PurePosixPath(item["relative_path"])
-                    if rel.is_absolute() or ".." in rel.parts:
-                        cache_matches = False
-                        break
-                    local_file = data_dir.joinpath(*rel.parts)
-                    if not local_file.is_file() or local_file.stat().st_size != int(item["size"]):
-                        cache_matches = False
-                        break
-                if cache_matches:
-                    log("Attached private model cache already matches the selected model; skipping duplicate upload.")
-                    return False
-        except Exception:
-            pass
-
-    allowed_roots = {"models", "packs", "mtp"}
-    files = sorted(
-        p for p in data_dir.rglob("*")
-        if p.is_file() and not p.name.endswith(".part")
-        and p.relative_to(data_dir).parts and p.relative_to(data_dir).parts[0] in allowed_roots
-    )
-    if not files:
-        raise RuntimeError("No model/packs/mtp files found under " + str(data_dir) + ".")
-    sizes = {p.relative_to(data_dir).as_posix(): p.stat().st_size for p in files}
-    stage = WORKING / "vllm-model-dataset-stage"
-    _clean_stage(stage)
-    entries = []
-    for number, path in enumerate(files, 1):
-        relative = path.relative_to(data_dir).as_posix()
-        name = f"{number:04d}__" + re.sub(r"[^A-Za-z0-9._-]+", "__", relative.replace("/", "__"))
-        # Resolve input-mount symlinks so the Kaggle CLI sees the underlying file.
-        (stage / name).symlink_to(path.resolve())
-        entries.append({"dataset_name": name, "relative_path": relative, "size": sizes[relative]})
-    manifest = {"format": "devzonex.vllm-model-cache.v1",
-                "model": {"family": family, "variant": variant}, "files": entries}
-    (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    _write_dataset_metadata(stage, username, slug, "DevZoneX vLLM Model Cache",
-                            f"Personal private cache for vLLM-supported {family}/{variant} model data.")
-    total = sum(item["size"] for item in entries)
-    log(f"Preparing {len(entries)} model files ({total / (1024**3):.2f} GiB) for private upload.")
-    _upload_create_or_version(stage, username, slug, env, f"Update vLLM model cache: {family}/{variant}")
-    return True
-
-
 
 def upload_runtime_cache(username: str, slug: str, env: dict[str, str], force: bool = False) -> bool:
     """Save portable runtime metadata separately from model weights."""
@@ -1499,7 +839,7 @@ def upload_runtime_cache(username: str, slug: str, env: dict[str, str], force: b
             "gpu_names": _gpu_names(), "cloudflared_version": cloudflared_version}
     stage = WORKING / "vllm-runtime-dataset-stage"
     _clean_stage(stage)
-    (stage / "runtime-manifest.json").write_text(json.dumps(meta, indent=2) + "\\n", encoding="utf-8")
+    (stage / "runtime-manifest.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     if cloudflared_cmd:
         shutil.copy2(Path(cloudflared_cmd).resolve(), stage / "cloudflared")
         (stage / "cloudflared").chmod(0o755)
@@ -1516,51 +856,6 @@ def upload_runtime_cache(username: str, slug: str, env: dict[str, str], force: b
             pass
     _upload_create_or_version(stage, username, slug, env, "Update vLLM environment cache")
     return True
-    if not (VLLM_ROOT / "terminal").exists() or not (VLLM_ROOT / "components").exists():
-        log("Runtime upload skipped: terminal/components directory missing.")
-        return False
-    attached = find_attached_dataset(username, slug, "vllm-runtime-cache.bin")
-    version = subprocess.run(["vllm", "--version"], text=True, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, timeout=60, check=False).stdout.strip()
-    hw = hardware_summary()
-    engine_dirs = sorted(p.name for p in (VLLM_ROOT / "components" / "engine").glob("*") if p.is_dir())
-    cloudflared_cmd = shutil.which("cloudflared")
-    cloudflared_version = None
-    if cloudflared_cmd:
-        v = subprocess.run([cloudflared_cmd, "--version"], text=True, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, timeout=60, check=False)
-        cloudflared_version = (v.stdout or "").strip()
-    if attached and not force:
-        try:
-            old = json.loads((attached / "runtime-manifest.json").read_text(encoding="utf-8"))
-            if (old.get("vllm_version") == version and old.get("machine") == hw["machine"]
-                    and old.get("gpu_names") == hw["gpu_names"] and old.get("engine_dirs", []) == engine_dirs
-                    and old.get("cloudflared_version") == cloudflared_version):
-                log("Runtime dataset matches installed terminal/engine; skipping upload.")
-                return False
-        except Exception:
-            pass
-    stage = WORKING / "vllm-runtime-dataset-stage"
-    _clean_stage(stage)
-    archive = stage / "vllm-runtime-cache.bin"
-    log("Packaging vLLM terminal and engine cache (model data remains separate)…")
-    with tarfile.open(archive, "w:") as tf:
-        tf.add(VLLM_ROOT / "terminal", arcname="terminal", recursive=True)
-        tf.add(VLLM_ROOT / "components", arcname="components", recursive=True)
-        if cloudflared_cmd:
-            tf.add(Path(cloudflared_cmd).resolve(), arcname="tools/cloudflared", recursive=False)
-    (stage / "vllm-runtime-cache.bin.sha256").write_text(
-        _sha256(archive) + "  vllm-runtime-cache.bin\n", encoding="utf-8")
-    meta = {"format": "devzonex.vllm-runtime-cache.v1", "vllm_version": version,
-            **hw, "engine_dirs": engine_dirs, "cloudflared_version": cloudflared_version,
-            "contents": ["terminal", "components", "tools/cloudflared (if present)"]}
-    (stage / "runtime-manifest.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-    _write_dataset_metadata(stage, username, slug, "DevZoneX vLLM Runtime Cache",
-                            "Private runtime cache for vLLM terminal and engine components.")
-    log(f"Runtime archive size: {archive.stat().st_size / (1024**3):.2f} GiB.")
-    _upload_create_or_version(stage, username, slug, env, "Update vLLM terminal and engine cache")
-    return True
-
 
 def opencode_config_snippet(public_url: str, model_id: str,
                             provider_package: str = "@ai-sdk/openai-compatible") -> str:
@@ -1572,16 +867,4 @@ def opencode_config_snippet(public_url: str, model_id: str,
                                       "limit": {"context": 65536, "output": 8192}}}}
     return json.dumps({"$schema": "https://opencode.ai/config.json",
                        "provider": {"vllm-kaggle": provider}}, indent=2)
-                            provider_package: str = "@opencode/ai/providers/openai-compatible") -> str:
-    provider = {
-        "name": "vLLM Kaggle", "package": provider_package,
-        "settings": {"baseURL": public_url.rstrip("/") + "/v1",
-                     "apiKey": "{file:~/.config/opencode/vllm-key.txt}",
-                     "encoding": "none", "timeout": 600000, "headerTimeout": 120000,
-                     "chunkTimeout": 300000},
-        "models": {model_id: {"name": model_id, "modelID": model_id,
-                              "reasoningEffort": "none",
-                              "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-                              "limit": {"context": 32768, "output": 8192}}},
-    }
-    return json.dumps({"vllm": provider}, indent=2)
+
