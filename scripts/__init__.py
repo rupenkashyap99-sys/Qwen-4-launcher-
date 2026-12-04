@@ -1,1 +1,1 @@
-"""DevZoneX Strata-on-Kaggle helpers."""
+"""Qwen vLLM Kaggle launcher helpers."""
