@@ -176,7 +176,11 @@ class VllmKaggleTests(unittest.TestCase):
                  patch.object(sk.subprocess, "Popen") as popen:
                 sk.launch_vllm("org/model", root, 65536, 2, False, 0.9, 2, "fp8", 8000, "secret")
                 command = popen.call_args.args[0]
+                launch_env = popen.call_args.kwargs["env"]
                 self.assertEqual(command[:2], ["vllm", "serve"])
+                self.assertNotIn("--api-key", command)
+                self.assertEqual(launch_env["VLLM_API_KEY"], "secret")
+                self.assertEqual(command[command.index("--host") + 1], "127.0.0.1")
                 self.assertIn("--served-model-name", command)
                 self.assertEqual(command[command.index("--served-model-name") + 1], "org/model")
                 self.assertIn("--tensor-parallel-size", command)
@@ -213,6 +217,24 @@ class VllmKaggleTests(unittest.TestCase):
                 sk.install_cloudflared_if_missing()
             self.assertEqual(target.read_bytes(), source.read_bytes())
             self.assertTrue(target.stat().st_mode & 0o111)
+
+    def test_incomplete_huggingface_snapshot_is_not_a_cache_hit(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config.json").write_text("{}", encoding="utf-8")
+            (root / "tokenizer_config.json").write_text("{}", encoding="utf-8")
+            (root / "tokenizer.json").write_text("{}", encoding="utf-8")
+            self.assertIsNone(sk._cached_model_path(root))
+            with (root / "model.safetensors").open("wb") as handle:
+                handle.truncate(1024**3)
+            self.assertEqual(sk._cached_model_path(root), root)
+
+    def test_public_gateway_blocks_unprotected_vllm_endpoints(self):
+        self.assertTrue(sk._public_path_allowed("/health"))
+        self.assertTrue(sk._public_path_allowed("/v1/models"))
+        self.assertTrue(sk._public_path_allowed("/v1/chat/completions?stream=true"))
+        for path in ("/invocations", "/metrics", "/docs", "/openapi.json", "/version"):
+            self.assertFalse(sk._public_path_allowed(path))
 
     def test_cloudflare_url_detection(self):
         self.assertEqual(sk._extract_tunnel_url("ready https://abc-123.trycloudflare.com"),
