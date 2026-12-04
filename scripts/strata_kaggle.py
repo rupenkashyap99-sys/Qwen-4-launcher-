@@ -1836,3 +1836,81 @@ def read_ollama_metrics(port: int = OLLAMA_PORT) -> dict[str, Any]:
     response=requests.get(f"http://{OLLAMA_HOST}:{port}/api/ps",timeout=10);response.raise_for_status()
     return {"available":bool(_OLLAMA_LAST_GENERATION),"metrics":dict(_OLLAMA_LAST_GENERATION),
             "running_models":response.json().get("models",[]),"source":"Ollama /api/chat and /api/ps"}
+
+
+
+def start_ollama_quick_tunnel(existing_url: str | None = None,
+                              log_path: Path | None = None,
+                              gateway_port: int = 8000,
+                              timeout_seconds: int = 180) -> str:
+    """Expose only the authenticated gateway over Cloudflare HTTP/2/IPv4."""
+    global _CLOUDFLARED_PROCESS
+    import requests
+    base=f"http://127.0.0.1:{gateway_port}"
+    if not requests.get(base+"/health",timeout=8).ok:
+        raise RuntimeError("Authenticated Ollama gateway health failed; tunnel not started.")
+    if existing_url:
+        r=requests.get(existing_url.rstrip("/")+"/health",timeout=12)
+        if r.ok:return existing_url.rstrip("/")
+        raise RuntimeError("Supplied Cloudflare URL is not reachable.")
+    install_cloudflared_if_missing()
+    log_path=log_path or (WORKING/"cloudflared-ollama.log")
+    command=[str(CLOUDFLARED_BIN),"tunnel","--no-autoupdate","--protocol","http2",
+             "--edge-ip-version","4","--url",base]
+    with log_path.open("w",encoding="utf-8") as output:
+        process=subprocess.Popen(command,stdout=output,stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,start_new_session=True,text=True)
+    _CLOUDFLARED_PROCESS=process
+    deadline=time.monotonic()+timeout_seconds
+    while time.monotonic()<deadline:
+        time.sleep(2)
+        if process.poll() is not None:
+            raise RuntimeError("cloudflared exited: "+log_path.read_text(encoding="utf-8",errors="replace")[-3000:])
+        url=_extract_tunnel_url(log_path.read_text(encoding="utf-8",errors="replace"))
+        if url:
+            try:
+                if requests.get(url+"/health",timeout=10).ok:
+                    log("Authenticated Ollama gateway verified through Cloudflare HTTP/2/IPv4.")
+                    return url
+            except Exception:pass
+    process.terminate()
+    raise TimeoutError("Cloudflare did not pass the Ollama gateway health check. See "+str(log_path))
+
+
+def verify_ollama_public_endpoint(public_url: str, expected_model: str = OLLAMA_MODEL_ALIAS) -> dict[str, Any]:
+    import requests
+    base=public_url.rstrip("/")
+    unauth=requests.get(base+"/v1/models",timeout=20)
+    if unauth.status_code not in (401,403):
+        raise RuntimeError("Public gateway did not reject unauthenticated /v1/models.")
+    headers={"Authorization":"Bearer "+_read_key(),"Content-Type":"application/json"}
+    models=requests.get(base+"/v1/models",headers=headers,timeout=30);models.raise_for_status()
+    ids=[x.get("id") for x in models.json().get("data",[]) if isinstance(x,dict)]
+    if expected_model not in ids:raise RuntimeError("Expected Ollama model is not advertised: "+str(ids))
+    chat=requests.post(base+"/v1/chat/completions",headers=headers,
+        json={"model":expected_model,"messages":[{"role":"user","content":"Reply exactly: Ollama inference verified."}],
+              "max_tokens":24,"stream":False},timeout=600)
+    chat.raise_for_status()
+    choices=chat.json().get("choices",[])
+    answer=choices[0].get("message",{}).get("content","") if choices else ""
+    if not answer:raise RuntimeError("OpenAI-compatible Ollama inference returned an empty response.")
+    print("Authenticated Ollama inference response:",str(answer)[:400])
+    return {"model_id":expected_model,"url":base,"unauthenticated_status":unauth.status_code,
+            "authenticated_status":chat.status_code,"generated_response":str(answer)[:400]}
+
+
+def verify_ollama_model_context(model: str = OLLAMA_MODEL_ALIAS,
+                                context: int = OLLAMA_CONTEXT) -> dict[str, Any]:
+    import requests
+    response=requests.post(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/show",
+                           json={"name":model},timeout=60)
+    response.raise_for_status();data=response.json()
+    params=str(data.get("parameters","")).replace("="," ")
+    if f"num_ctx {context}" not in params:
+        raise RuntimeError("Ollama model does not report the required num_ctx "+str(context))
+    model_info=data.get("model_info",{})
+    native=[int(v) for k,v in model_info.items() if str(k).endswith("context_length") and isinstance(v,(int,float))]
+    if native and max(native)<context:
+        raise RuntimeError("Model's declared native context is below the requested context.")
+    return {"model":model,"requested_context":context,"num_ctx_verified":True,
+            "native_context":max(native) if native else "not exposed by model metadata"}
