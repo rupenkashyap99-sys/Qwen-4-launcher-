@@ -212,8 +212,10 @@ class VllmKaggleTests(unittest.TestCase):
             target = root / "local" / "cloudflared"
             source.write_bytes(b"cloudflared-binary")
             with patch.object(sk, "CLOUDFLARED_BIN", target), \
-                 patch.object(sk.shutil, "which", return_value=str(source)):
+                 patch.object(sk.shutil, "which", return_value=str(source)), \
+                 patch.object(sk, "run_command") as run:
                 sk.install_cloudflared_if_missing()
+            run.assert_called_once_with([str(target), "--version"], timeout=60)
             self.assertEqual(target.read_bytes(), source.read_bytes())
             self.assertTrue(target.stat().st_mode & 0o111)
 
@@ -232,7 +234,10 @@ class VllmKaggleTests(unittest.TestCase):
         self.assertTrue(sk._public_path_allowed("/health"))
         self.assertTrue(sk._public_path_allowed("/v1/models"))
         self.assertTrue(sk._public_path_allowed("/v1/chat/completions?stream=true"))
-        for path in ("/invocations", "/metrics", "/docs", "/openapi.json", "/version"):
+        for path in ("/invocations", "/metrics", "/docs", "/openapi.json", "/version",
+                     "/v1/../invocations", "/v1/%2e%2e/invocations",
+                     "/v1%2finvocations", "/v1\\\\..\\\\invocations",
+                     "/%2fv1/models", "/v1/%5cinvocations"):
             self.assertFalse(sk._public_path_allowed(path))
 
     def test_cloudflare_url_detection(self):
