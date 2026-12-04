@@ -675,6 +675,7 @@ def wait_ollama_health(timeout_seconds: int = 900, port: int = OLLAMA_PORT) -> d
     raise TimeoutError("Ollama did not become healthy: " + last)
 
 
+
 def pull_ollama_model(model: str = OLLAMA_SOURCE_MODEL, models_dir: Path | None = None) -> dict[str, Any]:
     if model != OLLAMA_SOURCE_MODEL:
         raise ValueError("This launcher only pulls the pinned exact source model tag: " + OLLAMA_SOURCE_MODEL)
@@ -684,20 +685,8 @@ def pull_ollama_model(model: str = OLLAMA_SOURCE_MODEL, models_dir: Path | None 
     run_streaming(["ollama", "pull", model], timeout=7200, env=env,
                   heartbeat_interval=30, heartbeat_label="Ollama model pull",
                   progress_paths=[models_dir])
-    import requests
-    response = requests.post(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/show",
-                             json={"name": model}, timeout=60)
-    response.raise_for_status()
-    details = response.json()
-    meta = details.get("details", {})
-    family = str(meta.get("family", "")).lower()
-    quant = str(meta.get("quantization_level", "")).upper()
-    if family not in {"qwen35moe", "qwen3_5", "qwen3.5"}:
-        raise RuntimeError("Exact model tag did not resolve to the expected Qwen 35B-A3B family: " + family)
-    if quant != OLLAMA_QUANTIZATION:
-        raise RuntimeError("Expected official " + OLLAMA_QUANTIZATION + " quantization; Ollama reports " + (quant or "unknown"))
-    return {"model": model, "family": family, "quantization": quant,
-            "details": details, "model_store": str(models_dir)}
+    verified = verify_ollama_model(model, expected_quantization=OLLAMA_QUANTIZATION)
+    return {**verified, "model_store": str(models_dir)}
 
 
 
@@ -730,10 +719,13 @@ def ollama_server_matches_configuration(models_dir: Path | None = None, port: in
                 and daemon_host and daemon_host.startswith(("127.0.0.1:", "localhost:")))
 
 
+
 def verify_ollama_model(model: str = OLLAMA_SOURCE_MODEL,
                         expected_quantization: str = OLLAMA_QUANTIZATION) -> dict[str, Any]:
-    """Verify the exact Ollama tag, Qwen 35B-A3B family and quantization."""
+    """Verify the exact GGUF tag, architecture, tokenizer/template metadata and quantization."""
     import requests
+    if model not in {OLLAMA_SOURCE_MODEL, OLLAMA_MODEL_ALIAS}:
+        raise ValueError("Model verification is restricted to the pinned source tag and its 64K alias.")
     tags = requests.get(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/tags", timeout=15)
     tags.raise_for_status()
     rows = tags.json().get("models", [])
@@ -747,12 +739,26 @@ def verify_ollama_model(model: str = OLLAMA_SOURCE_MODEL,
     details = data.get("details", {})
     family = str(details.get("family", "")).lower()
     quant = str(details.get("quantization_level", "")).upper()
+    model_info = data.get("model_info", {})
+    architecture = str(model_info.get("general.architecture", "")).lower()
+    tokenizer_keys = [key for key in model_info if str(key).startswith("tokenizer.")]
+    if str(details.get("format", "")).lower() != "gguf":
+        raise RuntimeError("Expected an Ollama GGUF checkpoint; reported format: " + str(details.get("format")))
     if family not in {"qwen35moe", "qwen3_5", "qwen3.5"}:
-        raise RuntimeError("Unexpected model architecture/family: " + (family or "not reported"))
+        raise RuntimeError("Unexpected model family: " + (family or "not reported"))
+    if architecture not in {"qwen35moe", "qwen3_5", "qwen3.5"}:
+        raise RuntimeError("Unexpected or missing GGUF architecture metadata: " + (architecture or "not reported"))
+    if not tokenizer_keys or not str(data.get("template", "")).strip():
+        raise RuntimeError("GGUF tokenizer metadata or Ollama chat template is missing; refusing an incomplete checkpoint.")
     if expected_quantization and quant != expected_quantization.upper():
         raise RuntimeError("Expected " + expected_quantization + " quantization; got " + (quant or "unknown"))
+    size_bytes = int(found.get("size") or 0)
+    if size_bytes and not (21 * 1024**3 <= size_bytes <= 26 * 1024**3):
+        raise RuntimeError("Checkpoint size is outside the expected 21–26 GiB range: " + str(size_bytes))
     return {"name": found.get("name"), "digest": found.get("digest"),
-            "size_bytes": found.get("size"), "family": family, "quantization": quant}
+            "size_bytes": size_bytes or None, "family": family,
+            "architecture": architecture, "tokenizer_metadata_keys": len(tokenizer_keys),
+            "quantization": quant, "format": "gguf", "template_verified": True}
 
 
 def create_ollama_model(source_model: str = OLLAMA_SOURCE_MODEL,
