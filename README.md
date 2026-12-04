@@ -80,7 +80,7 @@ Run the setup, launch, API-verification, cache and OpenCode-configuration cells 
 
 ### 3. Open the protected web dashboard and chat
 
-When the existing **start** cell prints the temporary HTTPS endpoint, open the root URL (the URL without `/v1`) in your browser. It now serves the vLLM Control Center with GPU/VRAM/utilization/temperature, model/API health, token and request metrics, plus a multi-turn chat interface.
+When the existing **start** cell prints the temporary HTTPS endpoint, open the root URL (the URL without `/v1`) in your browser. It now serves the vLLM Control Center with GPU/VRAM/utilization/temperature, model/API health, cumulative token/request metrics, live aggregate output throughput (tokens/sec), plus a multi-turn chat interface. The live throughput is calculated from real Prometheus generation-token counter changes between authenticated dashboard refreshes; the first sample displays “Sampling…” and counter resets are not reported as a fabricated speed.
 
 - Run the final **Retrieve the vLLM API key** notebook cell and copy the key privately.
 - Enter that key in the dashboard sign-in screen. A wrong key is rejected; successful login creates a short-lived in-memory dashboard session.
