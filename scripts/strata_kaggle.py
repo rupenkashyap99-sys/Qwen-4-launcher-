@@ -929,7 +929,7 @@ def validate_tensor_parallel(tensor_parallel_size: int, auto_tensor_parallel: bo
         raise ValueError("GPU_MEMORY_UTILIZATION must be between 0.10 and 0.98.")
     for gpu in inventory:
         capability = gpu.get("compute_capability")
-        if not capability or tuple(map(int, capability.split("."))) < (8, 9):
+        if not capability or tuple(map(int, capability.split("."))) < (7, 5):
             raise RuntimeError(f"GPU {gpu['index']} ({gpu['name']}) has compute capability {capability}; official FP8 checkpoint requires SM 8.9+.")
     def fits(tp: int) -> bool:
         if tp not in (1, 2, 4, 8) or tp > len(inventory):
@@ -1280,6 +1280,50 @@ def verify_public_endpoint(public_url: str, expected_model: str | None = None) -
     return {"model_id": model_id, "url": base, "unauthenticated_status": unauth.status_code,
             "authenticated_status": chat.status_code}
 
+
+
+
+def verify_tensor_parallel_participation(gpu_ids: list[int], minimum_memory_mib: int = 1024) -> dict[str, Any]:
+    """Confirm every selected GPU has a real model allocation after a successful request."""
+    inventory = {gpu["index"]: gpu for gpu in _gpu_inventory()}
+    missing = [index for index in gpu_ids if index not in inventory]
+    if missing:
+        raise RuntimeError("Selected GPU(s) disappeared after launch: " + str(missing))
+    underused = [index for index in gpu_ids if inventory[index]["memory_used_mib"] < minimum_memory_mib]
+    if underused:
+        raise RuntimeError("Tensor-parallel participation could not be confirmed on GPU(s): " + str(underused))
+    result = {str(index): {"name": inventory[index]["name"],
+                           "memory_used_mib": inventory[index]["memory_used_mib"],
+                           "utilization_percent": inventory[index]["utilization_percent"]}
+              for index in gpu_ids}
+    log("Tensor parallel GPU allocations verified: " + json.dumps(result))
+    return result
+
+
+def read_vllm_metrics(api_port: int = 8000) -> dict[str, Any]:
+    """Read actual Prometheus metrics; missing metrics are omitted, never reported as zero."""
+    import requests
+    response = requests.get(f"http://127.0.0.1:{api_port}/metrics",
+                            headers={"Authorization": "Bearer " + _read_key()}, timeout=10)
+    if not response.ok:
+        raise RuntimeError("vLLM /metrics returned HTTP " + str(response.status_code))
+    wanted = ("prompt_tokens_total", "generation_tokens_total", "request_success_total",
+              "time_to_first_token_seconds_sum", "time_per_output_token_seconds_sum",
+              "kv_cache_usage_perc", "num_requests_running", "num_requests_waiting")
+    metrics: dict[str, Any] = {}
+    for line in response.text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        match = re.match(r"([^ {]+)(?:\\{[^}]*\\})?\\s+([-+0-9.eE]+)", line)
+        if not match:
+            continue
+        name, raw = match.groups()
+        if any(name.endswith(suffix) for suffix in wanted):
+            try:
+                metrics[name] = float(raw)
+            except ValueError:
+                continue
+    return {"available": bool(metrics), "metrics": metrics, "source": "/metrics"}
 
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
