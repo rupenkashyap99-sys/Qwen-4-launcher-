@@ -17,6 +17,7 @@ import time
 import secrets
 import importlib.metadata
 from pathlib import Path, PurePosixPath
+from itertools import combinations
 from typing import Any, Callable
 
 WORKING = Path("/kaggle/working")
@@ -532,35 +533,75 @@ def download_model(model_id: str, model_cache_dir: Path, revision: str = "main")
 def validate_tensor_parallel(tensor_parallel_size: int, auto_tensor_parallel: bool,
                              gpu_memory_utilization: float = 0.90,
                              model_size_gb: float = 37.5) -> tuple[int, list[int]]:
+    """Choose a compatible GPU group by available VRAM, not by device enumeration order."""
     inventory = _gpu_inventory()
     if not inventory:
         raise RuntimeError("No visible NVIDIA GPUs detected.")
     if not 0.1 <= gpu_memory_utilization <= 0.98:
         raise ValueError("GPU_MEMORY_UTILIZATION must be between 0.10 and 0.98.")
-    def fits(tp: int) -> bool:
-        if tp not in (1, 2, 4, 8) or tp > len(inventory):
+    if model_size_gb <= 0:
+        raise ValueError("Model checkpoint size must be positive.")
+
+    def compatible(group: tuple[dict[str, Any], ...], tp: int) -> bool:
+        if any(not gpu.get("compute_capability")
+               or tuple(map(int, gpu["compute_capability"].split("."))) < (7, 5)
+               for gpu in group):
             return False
-        selected = inventory[:tp]
-        if any(not g.get("compute_capability") or tuple(map(int, g["compute_capability"].split("."))) < (7, 5)
-               for g in selected):
-            return False
-        required = (model_size_gb * 1024 / tp) / gpu_memory_utilization * 1.20
-        return all(g.get("memory_free_mib", g["memory_total_mib"]) >= required for g in selected)
+        required_mib = (model_size_gb * 1024 / tp) / gpu_memory_utilization * 1.20
+        return all(gpu.get("memory_free_mib", gpu["memory_total_mib"]) >= required_mib
+                   for gpu in group)
+
     if auto_tensor_parallel:
-        choices = [tp for tp in (1, 2, 4, 8) if tp <= len(inventory) and fits(tp)]
-        if not choices:
-            raise RuntimeError("No TP size among 1/2/4/8 has enough compatible GPU VRAM for the FP8 checkpoint and runtime overhead.")
-        selected = min(choices)
+        selected = None
+        selected_group = None
+        for tp in (1, 2, 4, 8):
+            candidates = [group for group in combinations(inventory, tp) if compatible(group, tp)]
+            if candidates:
+                # Prefer the most balanced group with the greatest free-memory headroom.
+                selected_group = max(
+                    candidates,
+                    key=lambda group: (
+                        min(gpu.get("memory_free_mib", gpu["memory_total_mib"]) for gpu in group),
+                        sum(gpu.get("memory_free_mib", gpu["memory_total_mib"]) for gpu in group),
+                    ),
+                )
+                selected = tp
+                break
+        if selected is None or selected_group is None:
+            details = [
+                f"GPU {gpu['index']} {gpu['name']}: "
+                f"{gpu.get('memory_free_mib', gpu['memory_total_mib']) / 1024:.1f} GiB free, "
+                f"SM {gpu.get('compute_capability')}"
+                for gpu in inventory
+            ]
+            raise RuntimeError(
+                "No TP size among 1/2/4/8 has enough compatible GPU VRAM for the FP8 checkpoint "
+                "and runtime headroom. Detected devices: " + "; ".join(details)
+            )
     else:
         if tensor_parallel_size not in (1, 2, 4, 8):
             raise ValueError("TENSOR_PARALLEL_SIZE must be 1, 2, 4, or 8.")
-        if tensor_parallel_size > len(inventory) or not fits(tensor_parallel_size):
-            raise RuntimeError(f"Requested TP={tensor_parallel_size} is not supported by visible GPU count/VRAM; no fallback will be attempted.")
         selected = tensor_parallel_size
-    indices = [g["index"] for g in inventory[:selected]]
+        candidates = [group for group in combinations(inventory, selected) if compatible(group, selected)]
+        if not candidates:
+            raise RuntimeError(
+                f"Requested TP={selected} has no compatible GPU combination with enough free VRAM; "
+                "no fallback will be attempted."
+            )
+        selected_group = max(
+            candidates,
+            key=lambda group: (
+                min(gpu.get("memory_free_mib", gpu["memory_total_mib"]) for gpu in group),
+                sum(gpu.get("memory_free_mib", gpu["memory_total_mib"]) for gpu in group),
+            ),
+        )
+
+    indices = [gpu["index"] for gpu in selected_group]
     log(f"Selected TP={selected}, GPU IDs={indices}")
     for gpu in inventory:
-        log(f"GPU {gpu['index']}: {gpu['name']} | {gpu['memory_total_mib']/1024:.1f} GiB | SM {gpu['compute_capability']}")
+        log(f"GPU {gpu['index']}: {gpu['name']} | {gpu['memory_total_mib']/1024:.1f} GiB total | "
+            f"{gpu.get('memory_free_mib', gpu['memory_total_mib'])/1024:.1f} GiB free | "
+            f"SM {gpu['compute_capability']}")
     return selected, indices
 
 
@@ -834,13 +875,19 @@ def start_public_proxy(api_port: int = 8000, proxy_port: int | None = None) -> i
 
 
 def start_quick_tunnel(existing_url: str | None = None, log_path: Path | None = None,
-                      api_port: int = 8000, proxy_port: int | None = None) -> str:
+                      api_port: int = 8000, proxy_port: int | None = None,
+                      timeout_seconds: int = 180) -> str:
+    """Start a Quick Tunnel over HTTP/2/IPv4 and require a public HTTPS health check."""
     global _CLOUDFLARED_PROCESS
     import requests
+    if timeout_seconds < 10:
+        raise ValueError("Cloudflare tunnel timeout must be at least 10 seconds.")
     if not requests.get(f"http://127.0.0.1:{api_port}/health", timeout=8).ok:
         raise RuntimeError("Local vLLM health check failed; refusing to expose the server.")
     gateway_port = start_public_proxy(api_port, proxy_port)
     gateway_url = f"http://127.0.0.1:{gateway_port}"
+    if not requests.get(gateway_url + "/health", timeout=8).ok:
+        raise RuntimeError("Local public-API gateway health check failed; Cloudflare was not started.")
     if existing_url:
         if requests.get(existing_url.rstrip("/") + "/health", timeout=12).ok:
             return existing_url.rstrip("/")
@@ -856,21 +903,28 @@ def start_quick_tunnel(existing_url: str | None = None, log_path: Path | None = 
         except Exception:
             pass
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    command = [str(CLOUDFLARED_BIN), "tunnel", "--no-autoupdate",
+               "--protocol", "http2", "--edge-ip-version", "4", "--url", gateway_url]
     with log_path.open("w", encoding="utf-8") as output:
-        process = subprocess.Popen([str(CLOUDFLARED_BIN), "tunnel", "--no-autoupdate",
-                                    "--url", gateway_url],
-                                   stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                   start_new_session=True, text=True)
+        process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, start_new_session=True, text=True)
     _CLOUDFLARED_PROCESS = process
-    for _ in range(60):
-        time.sleep(2)
+    deadline = time.monotonic() + timeout_seconds
+    last_url = None
+    while time.monotonic() < deadline:
+        time.sleep(min(2, max(0.1, deadline - time.monotonic())))
         if process.poll() is not None:
-            raise RuntimeError("cloudflared exited early; inspect " + str(log_path))
-        url = _extract_tunnel_url(log_path.read_text(encoding="utf-8", errors="replace"))
+            details = log_path.read_text(encoding="utf-8", errors="replace")[-5000:]
+            _CLOUDFLARED_PROCESS = None
+            raise RuntimeError("cloudflared exited before the public health check. Recent log:\n" + redact(details))
+        details = log_path.read_text(encoding="utf-8", errors="replace")
+        url = _extract_tunnel_url(details)
         if url:
+            last_url = url
             try:
-                if requests.get(url + "/health", timeout=10).ok:
-                    log("Cloudflare Quick Tunnel connectivity verified.")
+                response = requests.get(url + "/health", timeout=10)
+                if response.ok:
+                    log("Cloudflare Quick Tunnel connectivity verified over HTTP/2/IPv4.")
                     return url
             except Exception:
                 pass
@@ -882,7 +936,12 @@ def start_quick_tunnel(existing_url: str | None = None, log_path: Path | None = 
             process.kill()
             process.wait(timeout=5)
     _CLOUDFLARED_PROCESS = None
-    raise RuntimeError("No reachable trycloudflare.com URL appeared; cloudflared was stopped. Inspect " + str(log_path))
+    details = log_path.read_text(encoding="utf-8", errors="replace")[-5000:] if log_path.exists() else ""
+    raise RuntimeError(
+        "Cloudflare Quick Tunnel did not pass its public HTTPS health check within "
+        f"{timeout_seconds}s. Last URL: {last_url or 'not assigned'}. "
+        "Check Kaggle Internet access, DNS/egress restrictions and the cloudflared log:\n" + redact(details)
+    )
 
 def verify_public_endpoint(public_url: str, expected_model: str | None = None) -> dict[str, Any]:
     import requests
@@ -1129,13 +1188,28 @@ def upload_runtime_cache(username: str, slug: str, env: dict[str, str], force: b
     return True
 
 def opencode_config_snippet(public_url: str, model_id: str,
-                            provider_package: str = "@ai-sdk/openai-compatible") -> str:
-    provider = {"npm": provider_package, "name": "Kaggle vLLM",
-                "options": {"baseURL": public_url.rstrip("/") + "/v1",
-                            "apiKey": "{env:VLLM_API_KEY}"},
-                "models": {model_id: {"name": model_id,
-                                      "modalities": {"input": ["text"], "output": ["text"]},
-                                      "limit": {"context": 65536, "output": 8192}}}}
-    return json.dumps({"$schema": "https://opencode.ai/config.json",
-                       "provider": {"vllm-kaggle": provider}}, indent=2)
+                            provider_package: str = "@opencode/ai/providers/openai-compatible") -> str:
+    """Generate the current OpenCode custom-provider schema with a stable model alias."""
+    model_alias = "qwen3-6-35b-a3b-fp8"
+    provider = {
+        "name": "Kaggle vLLM",
+        "package": provider_package,
+        "settings": {
+            "baseURL": public_url.rstrip("/") + "/v1",
+            "apiKey": "{env:VLLM_API_KEY}",
+        },
+        "models": {
+            model_alias: {
+                "name": "Qwen3.6 35B A3B FP8",
+                "modelID": model_id,
+                "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+                "limit": {"context": 65536, "output": 8192},
+            }
+        },
+    }
+    return json.dumps({
+        "$schema": "https://opencode.ai/config.json",
+        "model": "vllm-kaggle/" + model_alias,
+        "providers": {"vllm-kaggle": provider},
+    }, indent=2)
 
