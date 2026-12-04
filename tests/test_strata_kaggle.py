@@ -12,6 +12,38 @@ from scripts import strata_kaggle as sk
 
 
 class VllmKaggleTests(unittest.TestCase):
+
+    def test_notebook_keeps_all_original_21_cells_and_ids(self):
+        notebook_path = Path(__file__).resolve().parents[1] / "notebooks" / "Strata_Kaggle_Launcher.ipynb"
+        notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(notebook["cells"]), 21)
+        self.assertEqual([cell.get("id") for cell in notebook["cells"]], [
+            "welcome", "config", "auth", "load", "restore", "cache", "plan",
+            "launchplan", "launch", "start", "verify", "testapi", "upload",
+            "savecache", "opencode", "printconfig", "monitor-title",
+            "monitor-six-hours", "monitor-note", None, None
+        ])
+        self.assertEqual([cell["cell_type"] for cell in notebook["cells"]], [
+            "markdown", "code", "markdown", "code", "markdown", "code",
+            "markdown", "code", "markdown", "code", "markdown", "code",
+            "markdown", "code", "markdown", "code", "markdown", "code",
+            "markdown", "markdown", "code"
+        ])
+
+    def test_notebook_clones_correct_repository(self):
+        notebook_path = Path(__file__).resolve().parents[1] / "notebooks" / "Strata_Kaggle_Launcher.ipynb"
+        notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
+        sources = "\\n".join("".join(cell.get("source", [])) for cell in notebook["cells"])
+        self.assertIn("https://github.com/rupenkashyap99-sys/Vllm-qwen-launcher.git", sources)
+        self.assertNotIn("devzonex-strata-kaggle", sources)
+
+    def test_helper_has_no_legacy_engine_commands(self):
+        helper_path = Path(__file__).resolve().parents[1] / "scripts" / "strata_kaggle.py"
+        source = helper_path.read_text(encoding="utf-8").lower()
+        for legacy in ("strata launch", "strata_root", "strata_bin", "sk-strata",
+                       "devzonex-strata-kaggle", "strata-runtime-cache.bin"):
+            self.assertNotIn(legacy, source)
+
     def test_secret_redaction(self):
         sample = "Authorization: Bearer super-secret VLLM_API_KEY=secret-value --api-key hidden KAGGLE_API_TOKEN=token"
         safe = sk.redact(sample)
