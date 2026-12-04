@@ -842,13 +842,13 @@ input,textarea{width:100%}button{cursor:pointer;background:#236b52;border-color:
 </section>
 </section></main>
 <script>
-let sessionToken=null;
+let sessionToken=null;let chatHistory=[];
 const $=id=>document.getElementById(id);
 function message(role,text){const el=document.createElement('div');el.className='msg '+role;el.textContent=text;$('chatlog').appendChild(el);$('chatlog').scrollTop=$('chatlog').scrollHeight;return el}
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','Authorization':'Bearer '+sessionToken},body:body?JSON.stringify(body):undefined,cache:'no-store'});const d=await r.json().catch(()=>({error:'Invalid server response'}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
 $('loginform').addEventListener('submit',async e=>{e.preventDefault();$('loginbtn').disabled=true;$('loginerror').textContent='Checking key…';try{const r=await fetch('/dashboard/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({api_key:$('apikey').value})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Invalid API key');sessionToken=d.token;$('apikey').value='';$('login').classList.add('hidden');$('app').classList.remove('hidden');$('connection').textContent='CONNECTED';$('connection').className='pill';await refresh();setInterval(refresh,5000)}catch(err){$('loginerror').textContent=err.message}finally{$('loginbtn').disabled=false}});
 async function refresh(){try{const d=await api('/dashboard/status');$('server').textContent=d.server?'ONLINE':'OFFLINE';$('server').className=d.server?'ok':'error';$('model').textContent=(d.models||[]).join(', ')||'Not detected';$('gpucount').textContent=(d.gpus||[]).length;$('tokens').textContent=d.metrics?.generation_tokens_total??'—';$('running').textContent=d.metrics?.num_requests_running??'—';$('waiting').textContent=d.metrics?.num_requests_waiting??'—';$('updated').textContent='Updated '+new Date().toLocaleTimeString();$('gpus').replaceChildren();(d.gpus||[]).forEach(g=>{const box=document.createElement('div');box.className='gpu';const total=g.memory_total_mib||0,used=g.memory_used_mib||0,pct=total?Math.min(100,used/total*100):0;box.innerHTML='';const name=document.createElement('strong');name.textContent='GPU '+g.index+' · '+g.name;const info=document.createElement('div');info.className='muted';info.textContent=used+' / '+total+' MiB VRAM · '+g.utilization_percent+'% utilization · '+(g.temperature_c??'—')+'°C';const bar=document.createElement('div');bar.className='bar';const fill=document.createElement('i');fill.style.width=pct+'%';bar.appendChild(fill);box.append(name,info,bar);$('gpus').appendChild(box)})}catch(err){$('updated').textContent='Monitoring error: '+err.message}}
-$('chatform').addEventListener('submit',async e=>{e.preventDefault();const prompt=$('prompt').value.trim();if(!prompt)return;$('prompt').value='';message('user',prompt);const pending=message('assistant','Generating…');$('send').disabled=true;try{const d=await api('/dashboard/chat',{message:prompt});pending.textContent=d.response||'(No response)'}catch(err){pending.textContent='Error: '+err.message;pending.className='msg assistant error'}finally{$('send').disabled=false}});
+$('chatform').addEventListener('submit',async e=>{e.preventDefault();const prompt=$('prompt').value.trim();if(!prompt)return;$('prompt').value='';message('user',prompt);const pending=message('assistant','Generating…');$('send').disabled=true;try{const d=await api('/dashboard/chat',{message:prompt,history:chatHistory});pending.textContent=d.response||'(No response)';chatHistory.push({role:'user',content:prompt},{role:'assistant',content:d.response||''});if(chatHistory.length>40)chatHistory=chatHistory.slice(-40)}catch(err){pending.textContent='Error: '+err.message;pending.className='msg assistant error'}finally{$('send').disabled=false}});
 </script></body></html>"""
 
 
@@ -893,13 +893,20 @@ def _dashboard_status(api_port: int = 8000) -> dict[str, Any]:
             "gpu_count": hardware.get("gpu_count", 0), "updated_at": time.time()}
 
 
-def _dashboard_chat(message: str, api_port: int = 8000, model: str | None = None) -> str:
-    """Run a non-streaming chat completion without returning the API key to the browser."""
+def _dashboard_chat(message: str, api_port: int = 8000, model: str | None = None,
+                    history: list[dict[str, str]] | None = None) -> str:
+    """Run a chat completion without returning the API key to the browser."""
     import requests
     if not isinstance(message, str) or not message.strip():
         raise ValueError("Message cannot be empty.")
     if len(message) > 20000:
         raise ValueError("Message is too long (maximum 20,000 characters).")
+    messages = []
+    for item in (history or [])[-38:]:
+        if (isinstance(item, dict) and item.get("role") in {"user", "assistant"}
+                and isinstance(item.get("content"), str) and len(item["content"]) <= 20000):
+            messages.append({"role": item["role"], "content": item["content"]})
+    messages.append({"role": "user", "content": message})
     headers = {"Authorization": "Bearer " + _read_key(), "Content-Type": "application/json"}
     if not model:
         models = requests.get(f"http://127.0.0.1:{api_port}/v1/models", headers=headers, timeout=15)
@@ -910,7 +917,7 @@ def _dashboard_chat(message: str, api_port: int = 8000, model: str | None = None
         model = available[0]
     response = requests.post(
         f"http://127.0.0.1:{api_port}/v1/chat/completions", headers=headers,
-        json={"model": model, "messages": [{"role": "user", "content": message}],
+        json={"model": model, "messages": messages,
               "max_tokens": 2048, "stream": False}, timeout=300,
     )
     if not response.ok:
@@ -997,7 +1004,7 @@ def start_public_proxy(api_port: int = 8000, proxy_port: int | None = None) -> i
                         send_json(200, _dashboard_status(api_port))
                     elif path == "/dashboard/chat" and self.command == "POST":
                         payload = json.loads(body or b"{}")
-                        answer = _dashboard_chat(payload.get("message", ""), api_port)
+                        answer = _dashboard_chat(payload.get("message", ""), api_port, history=payload.get("history"))
                         send_json(200, {"response": answer})
                     else:
                         send_json(405, {"error": "Method not allowed."})
@@ -1053,7 +1060,7 @@ def start_public_proxy(api_port: int = 8000, proxy_port: int | None = None) -> i
     _PUBLIC_PROXY_SERVER = server
     _PUBLIC_PROXY_PORT = server.server_address[1]
     log("Public API gateway listening on 127.0.0.1:" + str(_PUBLIC_PROXY_PORT)
-        + "; only /v1/* and /health are exposed.")
+        + "; dashboard, /v1/* and /health are exposed; dashboard data/chat require a session.")
     return int(_PUBLIC_PROXY_PORT)
 
 
