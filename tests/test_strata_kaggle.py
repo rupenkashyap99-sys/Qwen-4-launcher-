@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NOTEBOOK = ROOT / "notebooks" / "Strata_Kaggle_Launcher.ipynb"
 SCRIPT = ROOT / "scripts" / "strata_kaggle.py"
 ORIGINAL_CELL_IDS = [
-    "welcome", "config", "auth", "install-zstd", "load", "restore", "cache", "plan",
+    "welcome", "config", "auth", "load", "restore", "cache", "plan",
     "launchplan", "launch", "start", "verify", "testapi", "upload",
     "savecache", "opencode", "printconfig", "monitor-title",
     "monitor-six-hours", "monitor-note", None, None,
@@ -34,54 +34,22 @@ class OllamaKaggleTests(unittest.TestCase):
         sk._OLLAMA_LAST_GENERATION.clear()
         sk._OLLAMA_TOTAL_OUTPUT_TOKENS = 0
 
-    def test_notebook_has_22_cells_with_zstd_setup_added(self):
-        self.assertEqual(len(self.notebook["cells"]), 22)
+    def test_notebook_has_exactly_21_original_cells(self):
+        self.assertEqual(len(self.notebook["cells"]), 21)
         self.assertEqual([c.get("id") for c in self.notebook["cells"]], ORIGINAL_CELL_IDS)
 
     def test_notebook_cell_types_and_order_are_preserved(self):
         self.assertEqual(
             [c["cell_type"] for c in self.notebook["cells"]],
-            ["markdown", "code", "markdown", "code", "code", "markdown", "code",
+            ["markdown", "code", "markdown", "code", "markdown", "code",
              "markdown", "code", "markdown", "code", "markdown", "code",
              "markdown", "code", "markdown", "code", "markdown", "code",
              "markdown", "markdown", "code"],
         )
 
-    def test_notebook_loads_main_helper_without_reloading_removed_module(self):
-        source = "".join(next(c for c in self.notebook["cells"] if c.get("id") == "load")["source"])
-        self.assertIn('REPO_BRANCH = "main"', source)
-        self.assertIn('importlib.import_module("scripts.strata_kaggle")', source)
-        self.assertNotIn("importlib.reload(sk)", source)
-
-    def test_zstd_install_cell_is_under_helper_heading_before_load_cell(self):
-        cells = self.notebook["cells"]
-        heading_index = next(i for i, c in enumerate(cells) if c.get("id") == "auth")
-        zstd_index = next(i for i, c in enumerate(cells) if c.get("id") == "install-zstd")
-        load_index = next(i for i, c in enumerate(cells) if c.get("id") == "load")
-        self.assertEqual(zstd_index, heading_index + 1)
-        self.assertEqual(load_index, zstd_index + 1)
-        source = "".join(cells[zstd_index]["source"])
-        self.assertIn("!apt-get update -qq", source)
-        self.assertIn("!apt-get install -y zstd", source)
-        self.assertIn("!zstd --version", source)
-
-    def test_ensure_zstd_dependency_installs_and_verifies_package(self):
-        with patch.object(sk.shutil, "which", side_effect=["", "/usr/bin/apt-get", "/usr/bin/zstd"]), \
-             patch.object(sk, "run_streaming") as stream:
-            result = sk.ensure_zstd_dependency({"PATH": "/usr/bin"})
-        self.assertEqual(result, "/usr/bin/zstd")
-        self.assertIn("apt-get install -y zstd", stream.call_args.args[0][2])
-
-    def test_ensure_zstd_dependency_skips_install_when_present(self):
-        with patch.object(sk.shutil, "which", return_value="/usr/bin/zstd"), \
-             patch.object(sk, "run_streaming") as stream:
-            result = sk.ensure_zstd_dependency()
-        self.assertEqual(result, "/usr/bin/zstd")
-        stream.assert_not_called()
-
     def test_notebook_code_cells_parse(self):
         for i, cell in enumerate(self.notebook["cells"], start=1):
-            if cell["cell_type"] == "code" and cell.get("id") != "install-zstd":
+            if cell["cell_type"] == "code":
                 ast.parse("".join(cell.get("source", [])), filename=f"notebook-cell-{i}")
 
     def test_notebook_uses_exact_model_and_64k_context(self):
@@ -98,47 +66,6 @@ class OllamaKaggleTests(unittest.TestCase):
         compile(source, str(SCRIPT), "exec")
         for obsolete in ("vllm", "huggingface", "safetensors", "tensor_parallel"):
             self.assertNotIn(obsolete, source.lower())
-
-    def test_ollama_installer_installs_zstd_before_official_installer(self):
-        which = ["", "", "/usr/bin/apt-get", "/usr/bin/zstd", "/usr/local/bin/ollama"]
-        version = MagicMock()
-        version.stdout = "ollama version 0.14.0"
-        with patch.object(sk.shutil, "which", side_effect=which) as find_binary, \
-             patch.object(sk, "run_streaming") as stream, \
-             patch.object(sk, "run_command", return_value=version):
-            result = sk.install_ollama_if_missing({"PATH": "/usr/bin:/usr/local/bin"})
-        self.assertEqual(result, "ollama version 0.14.0")
-        self.assertEqual(stream.call_count, 2)
-        self.assertIn("apt-get install -y zstd", stream.call_args_list[0].args[0][2])
-        self.assertIn("https://ollama.com/install.sh", stream.call_args_list[1].args[0][2])
-        self.assertEqual(find_binary.call_count, 5)
-
-    def test_ollama_installer_skips_apt_when_zstd_is_already_available(self):
-        version = MagicMock()
-        version.stdout = "ollama version 0.14.0"
-        with patch.object(sk.shutil, "which", side_effect=["", "/usr/bin/zstd", "/usr/local/bin/ollama"]), \
-             patch.object(sk, "run_streaming") as stream, \
-             patch.object(sk, "run_command", return_value=version):
-            result = sk.install_ollama_if_missing()
-        self.assertEqual(result, "ollama version 0.14.0")
-        stream.assert_called_once()
-        self.assertIn("https://ollama.com/install.sh", stream.call_args.args[0][2])
-
-    def test_ollama_installer_reports_missing_package_manager(self):
-        with patch.object(sk.shutil, "which", side_effect=["", "", None]):
-            with self.assertRaisesRegex(RuntimeError, "zstd is missing and apt-get is unavailable"):
-                sk.install_ollama_if_missing()
-
-    def test_ollama_installer_does_not_reinstall_existing_binary(self):
-        version = MagicMock()
-        version.stdout = "ollama version 0.14.0"
-        with patch.object(sk.shutil, "which", return_value="/usr/bin/ollama") as find_binary, \
-             patch.object(sk, "run_streaming") as stream, \
-             patch.object(sk, "run_command", return_value=version):
-            result = sk.install_ollama_if_missing()
-        self.assertEqual(result, "ollama version 0.14.0")
-        find_binary.assert_called_once_with("ollama")
-        stream.assert_not_called()
 
     def test_required_ollama_helpers_are_present(self):
         for name in (
@@ -345,12 +272,67 @@ class OllamaKaggleTests(unittest.TestCase):
                 self.assertTrue(sk.restore_ollama_model_cache("owner", "slug", model_store))
             self.assertEqual((model_store / payloads["blob-file"][0]).read_bytes(), b"model-blob")
 
+    def test_model_cache_restore_supports_qwen_style_symlink_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dataset, model_store = root / "dataset", root / "model-store"
+            dataset.mkdir()
+            payloads = {
+                "manifest-file": ("manifests/registry.ollama.ai/library/qwen3.6/manifest.json", b'{"schemaVersion":2}'),
+                "blob-file": ("blobs/sha256-abcd", b"model-blob"),
+            }
+            entries = []
+            for dataset_name, (relative, data) in payloads.items():
+                (dataset / dataset_name).write_bytes(data)
+                entries.append({"dataset_name": dataset_name, "relative_path": relative,
+                                "size": len(data), "sha256": sk._sha256(dataset / dataset_name)})
+            manifest = {"format": sk.MODEL_CACHE_FORMAT, "model": sk.OLLAMA_SOURCE_MODEL, "files": entries}
+            (dataset / "ollama-cache-manifest.json").write_text(json.dumps(manifest))
+            with patch.object(sk, "find_attached_dataset", return_value=dataset):
+                self.assertTrue(sk.restore_ollama_model_cache(
+                    "owner", "slug", model_store, restore_mode="symlink"))
+            self.assertTrue((model_store / "blobs/sha256-abcd").is_symlink())
+            self.assertEqual((model_store / "blobs/sha256-abcd").read_bytes(), b"model-blob")
+
+    def test_notebook_uses_qwen_style_root_model_directory_and_restore_mode(self):
+        source = "\\n".join("".join(c.get("source", [])) for c in self.notebook["cells"])
+        self.assertIn('MODEL_CACHE_DIR = "/root/strata-local"', source)
+        self.assertIn("restore_mode=MODEL_RESTORE_MODE", source)
+        self.assertIn("workers=8", source)
+
     def test_model_cache_restore_rejects_legacy_format(self):
         with tempfile.TemporaryDirectory() as tmp:
             dataset = Path(tmp)
             (dataset / "ollama-cache-manifest.json").write_text(json.dumps({"format": "vllm-cache"}))
             with patch.object(sk, "find_attached_dataset", return_value=dataset):
                 self.assertFalse(sk.restore_ollama_model_cache("owner", "slug", Path(tmp) / "models"))
+
+    def test_model_cache_upload_includes_safe_input_dataset_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            input_root = root / "input"
+            dataset_files = input_root / "owner" / "dataset"
+            dataset_files.mkdir(parents=True)
+            model_store = root / "model-store"
+            (model_store / "manifests").mkdir(parents=True)
+            (model_store / "blobs").mkdir()
+            (dataset_files / "manifest").write_bytes(b'{"schemaVersion":2}')
+            (dataset_files / "blob").write_bytes(b"model-blob")
+            (model_store / "manifests" / "manifest.json").symlink_to(dataset_files / "manifest")
+            (model_store / "blobs" / "sha256-abcd").symlink_to(dataset_files / "blob")
+            working = root / "working"
+            with patch.object(sk, "WORKING", working), \
+                 patch.object(sk, "INPUT_ROOT", input_root), \
+                 patch.object(sk, "find_attached_dataset", return_value=None), \
+                 patch.object(sk, "_write_dataset_metadata"), \
+                 patch.object(sk, "_upload_create_or_version") as upload:
+                self.assertTrue(sk.upload_ollama_model_cache(
+                    model_store, "owner", "slug", {}, license_confirmed=True))
+            staged = working / "ollama-model-dataset-stage"
+            manifest = json.loads((staged / "ollama-cache-manifest.json").read_text())
+            self.assertEqual(len(manifest["files"]), 2)
+            self.assertTrue(all((staged / item["dataset_name"]).is_symlink() for item in manifest["files"]))
+            upload.assert_called_once()
 
     def test_model_cache_upload_requires_license_confirmation(self):
         with tempfile.TemporaryDirectory() as tmp:

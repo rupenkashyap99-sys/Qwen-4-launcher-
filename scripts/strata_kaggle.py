@@ -585,7 +585,7 @@ def _clean_stage(stage: Path) -> None:
 
 OLLAMA_PORT = 11434
 OLLAMA_HOST = "127.0.0.1"
-OLLAMA_MODELS_DIR = WORKING / "ollama-model-store"
+OLLAMA_MODELS_DIR = Path("/root/strata-local")
 OLLAMA_LOG = WORKING / "ollama-server.log"
 OLLAMA_SOURCE_MODEL = "qwen3.6:35b-a3b-coding"
 OLLAMA_MODEL_ALIAS = "qwen3.6-35b-coding-64k"
@@ -597,44 +597,14 @@ _OLLAMA_PROCESS = None
 _OLLAMA_LAST_GENERATION: dict[str, Any] = {}
 
 
-def ensure_zstd_dependency(env: dict[str, str] | None = None) -> str:
-    """Ensure the zstd extractor is installed and available on PATH."""
-    search_path = (env or os.environ).get("PATH")
-    zstd = shutil.which("zstd", path=search_path)
-    if zstd:
-        log("Verified zstd dependency: " + zstd)
-        return zstd
-    apt_get = shutil.which("apt-get", path=search_path)
-    if not apt_get:
-        raise RuntimeError(
-            "zstd is missing and apt-get is unavailable. Install zstd with your system package manager."
-        )
-    log("zstd is missing; installing it now with apt-get.")
-    run_streaming(
-        ["bash", "-lc",
-         "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y zstd"],
-        timeout=600, env=env, heartbeat_interval=30,
-        heartbeat_label="Installing zstd dependency",
-    )
-    zstd = shutil.which("zstd", path=search_path)
-    if not zstd:
-        raise RuntimeError(
-            "The zstd package installation completed, but the zstd executable is still unavailable."
-        )
-    log("Verified zstd dependency: " + zstd)
-    return zstd
-
-
 def install_ollama_if_missing(env: dict[str, str] | None = None) -> str:
-    """Install zstd when needed, then install and verify the official Ollama runtime."""
+    """Install the official Ollama Linux runtime without replacing Kaggle PyTorch."""
     binary = shutil.which("ollama")
     if not binary:
-        search_path = (env or os.environ).get("PATH")
-        ensure_zstd_dependency(env)
         run_streaming(["bash", "-lc", "curl -fsSL https://ollama.com/install.sh | sh"],
                       timeout=1800, env=env, heartbeat_interval=30,
                       heartbeat_label="Official Ollama installation")
-        binary = shutil.which("ollama", path=search_path)
+        binary = shutil.which("ollama")
     if not binary:
         raise RuntimeError("Official Ollama installer completed but the ollama binary is unavailable.")
     version = run_command([binary, "--version"], timeout=30, env=env).stdout.strip()
@@ -881,30 +851,150 @@ def verify_ollama_gpu_allocation(minimum_memory_mib: int = 1024) -> dict[str, An
     return {"status": "verified", "per_gpu_used_memory_mib": checked, "loaded_models": running}
 
 
-def restore_ollama_model_cache(owner: str, slug: str, model_store: Path) -> bool:
+def restore_ollama_model_cache(owner: str, slug: str, model_store: Path,
+                               restore_mode: str = "copy", workers: int = 8) -> bool:
+    """Restore the native Ollama store using the Qwen launcher copy/symlink workflow.
+
+    copy: materialize verified files into local model storage with concurrent byte progress.
+    symlink: link verified files from the attached Kaggle Dataset without a second copy.
+    """
+    if restore_mode not in {"copy", "symlink"}:
+        raise ValueError("restore_mode must be 'copy' or 'symlink'.")
+    if workers < 1:
+        raise ValueError("workers must be at least 1.")
     ds = find_attached_dataset(owner, slug, "ollama-cache-manifest.json")
     if not ds:
         log("No Ollama model-store dataset attached; Ollama will pull the exact model tag.")
         return False
-    manifest = json.loads((ds / "ollama-cache-manifest.json").read_text(encoding="utf-8"))
-    if manifest.get("format") != "ollama.model-store.v1":
+    try:
+        manifest = json.loads((ds / "ollama-cache-manifest.json").read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise RuntimeError("Cannot read Ollama model-store manifest.") from exc
+    if manifest.get("format") != MODEL_CACHE_FORMAT:
         log("Attached model cache is not an Ollama model store; refusing to treat it as one.")
         return False
     if manifest.get("model") != OLLAMA_SOURCE_MODEL:
         raise RuntimeError("Attached Ollama cache belongs to a different source model tag.")
-    files = manifest.get("files", [])
-    if not files:
+    entries = manifest.get("files", [])
+    if not entries:
         raise RuntimeError("Ollama model-store manifest is empty.")
-    for item in files:
+
+    # Validate every source path, size and digest before writing anything locally.
+    validated: list[tuple[Path, Path, int, str]] = []
+    for item in entries:
         rel = PurePosixPath(item["relative_path"])
-        if rel.is_absolute() or ".." in rel.parts:
+        if rel.is_absolute() or ".." in rel.parts or not rel.parts:
             raise RuntimeError("Unsafe Ollama cache path: " + str(rel))
-        src, dst = ds / item["dataset_name"], model_store.joinpath(*rel.parts)
-        if not src.is_file() or src.stat().st_size != int(item["size"]) or _sha256(src) != item["sha256"]:
-            raise RuntimeError("Ollama model-store file failed integrity validation: " + item["dataset_name"])
-        _copy_verified(src, dst)
-        if not dst.is_file() or dst.stat().st_size != int(item["size"]) or _sha256(dst) != item["sha256"]:
-            raise RuntimeError("Restored Ollama cache file failed post-copy SHA-256 validation: " + str(rel))
+        src = ds / item["dataset_name"]
+        dst = model_store.joinpath(*rel.parts)
+        size, digest = int(item["size"]), str(item["sha256"])
+        if not src.is_file() or src.stat().st_size != size or _sha256(src) != digest:
+            raise RuntimeError("Ollama model-store integrity validation failed (size/SHA-256): " + item["dataset_name"])
+        validated.append((src, dst, size, digest))
+
+    total_bytes = sum(size for _src, _dst, size, _digest in validated)
+    model_store.mkdir(parents=True, exist_ok=True)
+    log(f"Restoring {len(validated)} native Ollama files ({total_bytes / (1024**3):.2f} GiB) using {restore_mode} mode.")
+
+    if restore_mode == "symlink":
+        created = already_linked = already_present = 0
+        for src, dst, size, digest in validated:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.is_symlink():
+                try:
+                    if dst.resolve(strict=True) == src.resolve(strict=True) and dst.stat().st_size == size:
+                        already_linked += 1
+                        continue
+                except OSError:
+                    pass
+                dst.unlink()
+            elif dst.is_file():
+                if dst.stat().st_size == size and _sha256(dst) == digest:
+                    already_present += 1
+                    continue
+                dst.unlink()
+            elif dst.exists():
+                raise RuntimeError("Restore target is not a regular file: " + str(dst))
+            dst.symlink_to(src.resolve())
+            created += 1
+        if not (model_store / "manifests").is_dir() or not (model_store / "blobs").is_dir():
+            raise RuntimeError("Restored Ollama cache is incomplete: manifests/ or blobs/ is missing.")
+        log(f"Ollama cache linked: {created} links created, {already_linked} already linked, {already_present} verified local files reused.")
+        log("Symlink mode avoids the extra local copy; Kaggle still stages the attached Dataset into the session.")
+        return True
+
+    # Keep valid local files and estimate only the additional bytes that must be copied.
+    existing_bytes = 0
+    for _src, dst, size, digest in validated:
+        if not dst.is_symlink() and dst.is_file() and dst.stat().st_size == size and _sha256(dst) == digest:
+            existing_bytes += size
+    bytes_to_copy = total_bytes - existing_bytes
+    free_bytes = shutil.disk_usage(model_store).free
+    if bytes_to_copy > free_bytes:
+        raise RuntimeError(
+            f"Insufficient free disk space for Ollama cache restore: need {bytes_to_copy / (1024**3):.2f} GiB, "
+            f"available {free_bytes / (1024**3):.2f} GiB. Use MODEL_RESTORE_MODE='symlink' or free disk space."
+        )
+
+    state: dict[str, Any] = {
+        "progress_bytes": existing_bytes, "copied_bytes": 0, "completed": set(),
+        "active": set(), "last_report_time": 0.0, "last_report_bytes": 0, "printed": False,
+    }
+    lock = threading.Lock()
+    started = time.monotonic()
+    file_count = len(validated)
+
+    def progress_callback(delta: int, dst: Path, event: str) -> None:
+        now = time.monotonic()
+        with lock:
+            key = str(dst)
+            if event == "start":
+                state["active"].add(key)
+            elif event == "progress":
+                state["progress_bytes"] += delta
+                state["copied_bytes"] += delta
+            elif event == "complete":
+                state["active"].discard(key)
+                state["completed"].add(key)
+            finished = state["progress_bytes"] >= total_bytes and len(state["completed"]) >= file_count and not state["active"]
+            should_report = (
+                not state["printed"] or now - state["last_report_time"] >= 1.5
+                or state["progress_bytes"] - state["last_report_bytes"] >= 512 * 1024 * 1024
+                or finished
+            )
+            if not should_report:
+                return
+            elapsed = max(now - started, 0.001)
+            pct = 100.0 if total_bytes == 0 else min(100.0, 100 * state["progress_bytes"] / total_bytes)
+            speed = state["copied_bytes"] / (1024**2) / elapsed
+            elapsed_s = int(elapsed)
+            elapsed_text = f"{elapsed_s // 3600:02d}:{(elapsed_s % 3600) // 60:02d}:{elapsed_s % 60:02d}"
+            print(
+                "\r[Ollama Kaggle] Model cache restore: "
+                f"{state['progress_bytes'] / (1024**3):.2f}/{total_bytes / (1024**3):.2f} GiB "
+                f"({pct:.1f}%) | {len(state['completed'])}/{file_count} files complete "
+                f"| {len(state['active'])} copying | {speed:.1f} MiB/s | {elapsed_text} elapsed",
+                end="", flush=True,
+            )
+            state["last_report_time"] = now
+            state["last_report_bytes"] = state["progress_bytes"]
+            state["printed"] = True
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(_copy_verified, src, dst, progress_callback): (src, dst, size, digest)
+                for src, dst, size, digest in validated
+            }
+            for future in concurrent.futures.as_completed(futures):
+                src, dst, size, digest = futures[future]
+                future.result()
+                if not dst.is_file() or dst.stat().st_size != size or _sha256(dst) != digest:
+                    raise RuntimeError("Restored Ollama cache file failed post-copy SHA-256 validation: " + str(dst))
+    finally:
+        if state["printed"]:
+            print(flush=True)
+
     if not (model_store / "manifests").is_dir() or not (model_store / "blobs").is_dir():
         raise RuntimeError("Restored Ollama cache is incomplete: manifests/ or blobs/ is missing.")
     log("Ollama model store restored and SHA-256 verified.")
@@ -919,8 +1009,18 @@ def upload_ollama_model_cache(model_store: Path, username: str, slug: str,
         return False
     if not (model_store / "manifests").is_dir() or not (model_store / "blobs").is_dir():
         raise RuntimeError("OLLAMA_MODELS must contain both manifests/ and blobs/ directories.")
-    files = sorted(p for p in model_store.rglob("*") if p.is_file() and not p.is_symlink())
-    if not files or not any((model_store / "manifests").rglob("*")) or not any((model_store / "blobs").rglob("*")):
+    model_root = model_store.resolve()
+    input_root = INPUT_ROOT.resolve()
+    files = []
+    for path in sorted(model_store.rglob("*")):
+        if not path.is_file():
+            continue
+        if path.is_symlink():
+            resolved = path.resolve(strict=True)
+            if not (resolved.is_relative_to(model_root) or resolved.is_relative_to(input_root)):
+                raise RuntimeError("Ollama model-store symlink escapes the model store and Kaggle input mounts: " + str(path))
+        files.append(path)
+    if not files or not any(p.is_file() for p in (model_store / "manifests").rglob("*")) or not any(p.is_file() for p in (model_store / "blobs").rglob("*")):
         raise RuntimeError("Ollama model store is incomplete; both manifests/ and blobs/ must contain files.")
     stage = WORKING / "ollama-model-dataset-stage"
     _clean_stage(stage)
