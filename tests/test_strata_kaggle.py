@@ -321,10 +321,10 @@ class OllamaKaggleTests(unittest.TestCase):
             (model_store / "manifests" / "manifest.json").symlink_to(dataset_files / "manifest")
             (model_store / "blobs" / "sha256-abcd").symlink_to(dataset_files / "blob")
             working = root / "working"
-            with patch.object(sk, "WORKING", working), \\
-                 patch.object(sk, "INPUT_ROOT", input_root), \\
-                 patch.object(sk, "find_attached_dataset", return_value=None), \\
-                 patch.object(sk, "_write_dataset_metadata"), \\
+            with patch.object(sk, "WORKING", working), \
+                 patch.object(sk, "INPUT_ROOT", input_root), \
+                 patch.object(sk, "find_attached_dataset", return_value=None), \
+                 patch.object(sk, "_write_dataset_metadata"), \
                  patch.object(sk, "_upload_create_or_version") as upload:
                 self.assertTrue(sk.upload_ollama_model_cache(
                     model_store, "owner", "slug", {}, license_confirmed=True))
