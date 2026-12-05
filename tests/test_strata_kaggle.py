@@ -307,6 +307,33 @@ class OllamaKaggleTests(unittest.TestCase):
             with patch.object(sk, "find_attached_dataset", return_value=dataset):
                 self.assertFalse(sk.restore_ollama_model_cache("owner", "slug", Path(tmp) / "models"))
 
+    def test_model_cache_upload_includes_safe_input_dataset_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            input_root = root / "input"
+            dataset_files = input_root / "owner" / "dataset"
+            dataset_files.mkdir(parents=True)
+            model_store = root / "model-store"
+            (model_store / "manifests").mkdir(parents=True)
+            (model_store / "blobs").mkdir()
+            (dataset_files / "manifest").write_bytes(b'{"schemaVersion":2}')
+            (dataset_files / "blob").write_bytes(b"model-blob")
+            (model_store / "manifests" / "manifest.json").symlink_to(dataset_files / "manifest")
+            (model_store / "blobs" / "sha256-abcd").symlink_to(dataset_files / "blob")
+            working = root / "working"
+            with patch.object(sk, "WORKING", working), \\
+                 patch.object(sk, "INPUT_ROOT", input_root), \\
+                 patch.object(sk, "find_attached_dataset", return_value=None), \\
+                 patch.object(sk, "_write_dataset_metadata"), \\
+                 patch.object(sk, "_upload_create_or_version") as upload:
+                self.assertTrue(sk.upload_ollama_model_cache(
+                    model_store, "owner", "slug", {}, license_confirmed=True))
+            staged = working / "ollama-model-dataset-stage"
+            manifest = json.loads((staged / "ollama-cache-manifest.json").read_text())
+            self.assertEqual(len(manifest["files"]), 2)
+            self.assertTrue(all((staged / item["dataset_name"]).is_symlink() for item in manifest["files"]))
+            upload.assert_called_once()
+
     def test_model_cache_upload_requires_license_confirmation(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertFalse(sk.upload_ollama_model_cache(
