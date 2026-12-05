@@ -1,6 +1,6 @@
 # Qwen3.6-35B-A3B Coding on Kaggle with Ollama
 
-[![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/rupenkashyap99-sys/Vllm-qwen-launcher/blob/ollama-qwen35b-64k-migration/notebooks/Strata_Kaggle_Launcher.ipynb)
+[![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/rupenkashyap99-sys/Vllm-qwen-launcher/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Kaggle%20GPU-20BEFF)
 ![Engine](https://img.shields.io/badge/engine-Ollama-111111)
