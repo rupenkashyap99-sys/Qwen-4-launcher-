@@ -889,7 +889,7 @@ def restore_ollama_model_cache(owner: str, slug: str, model_store: Path,
         dst = model_store.joinpath(*rel.parts)
         size, digest = int(item["size"]), str(item["sha256"])
         if not src.is_file() or src.stat().st_size != size or _sha256(src) != digest:
-            raise RuntimeError("Ollama model-store source failed size/SHA-256 validation: " + item["dataset_name"])
+            raise RuntimeError("Ollama model-store integrity validation failed (size/SHA-256): " + item["dataset_name"])
         validated.append((src, dst, size, digest))
 
     total_bytes = sum(size for _src, _dst, size, _digest in validated)
