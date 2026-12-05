@@ -1439,7 +1439,7 @@ def verify_ollama_public_endpoint(public_url: str, expected_model: str = OLLAMA_
 
 def verify_ollama_model_context(model: str = OLLAMA_MODEL_ALIAS,
                                 context: int = OLLAMA_CONTEXT) -> dict[str, Any]:
-    """Verify the configured context from Ollama's normalized parameters or Modelfile."""
+    """Verify the configured context from Ollama's parameters or returned Modelfile."""
     import re
     import requests
 
@@ -1459,12 +1459,10 @@ def verify_ollama_model_context(model: str = OLLAMA_MODEL_ALIAS,
                         return int(item)
                     except (TypeError, ValueError):
                         continue
-            value = "\\n".join(f"{key} {item}" for key, item in value.items())
+            value = "\n".join(f"{key} {item}" for key, item in value.items())
         if not isinstance(value, str):
             return None
-        # Ollama versions may expose parameters as "num_ctx 65536",
-        # "num_ctx = 65536", or through the Modelfile text.
-        match = re.search(r"(?im)^\\s*num_ctx\\s*(?:=|:)??\\s*[\\\"']?(\\d+)", value)
+        match = re.search(r"(?im)^\s*num_ctx\s*(?:=|:)?\s*['""]?(\d+)", value)
         return int(match.group(1)) if match else None
 
     parameters = data.get("parameters", "")
@@ -1474,8 +1472,8 @@ def verify_ollama_model_context(model: str = OLLAMA_MODEL_ALIAS,
     configured_context = parameter_context if parameter_context is not None else modelfile_context
 
     if configured_context != int(context):
-        preview = str(parameters).strip().replace("\\n", " ")[:500]
-        modelfile_preview = str(modelfile).strip().replace("\\n", " ")[:500]
+        preview = str(parameters).strip().replace("\n", " ")[:500]
+        modelfile_preview = str(modelfile).strip().replace("\n", " ")[:500]
         raise RuntimeError(
             f"Ollama model {model!r} context mismatch: expected num_ctx={context}, "
             f"found parameters={parameter_context!r}, Modelfile={modelfile_context!r}. "
@@ -1504,7 +1502,6 @@ def verify_ollama_model_context(model: str = OLLAMA_MODEL_ALIAS,
         "num_ctx_source": "parameters" if parameter_context is not None else "modelfile",
         "native_context": max(native),
     }
-
 
 # Ollama key compatibility: the same private random key is used by the gateway and OpenCode.
 API_KEY_FILE = Path("/tmp/ollama_api_key")
