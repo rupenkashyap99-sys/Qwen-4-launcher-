@@ -1009,8 +1009,18 @@ def upload_ollama_model_cache(model_store: Path, username: str, slug: str,
         return False
     if not (model_store / "manifests").is_dir() or not (model_store / "blobs").is_dir():
         raise RuntimeError("OLLAMA_MODELS must contain both manifests/ and blobs/ directories.")
-    files = sorted(p for p in model_store.rglob("*") if p.is_file() and not p.is_symlink())
-    if not files or not any((model_store / "manifests").rglob("*")) or not any((model_store / "blobs").rglob("*")):
+    model_root = model_store.resolve()
+    input_root = INPUT_ROOT.resolve()
+    files = []
+    for path in sorted(model_store.rglob("*")):
+        if not path.is_file():
+            continue
+        if path.is_symlink():
+            resolved = path.resolve(strict=True)
+            if not (resolved.is_relative_to(model_root) or resolved.is_relative_to(input_root)):
+                raise RuntimeError("Ollama model-store symlink escapes the model store and Kaggle input mounts: " + str(path))
+        files.append(path)
+    if not files or not any(p.is_file() for p in (model_store / "manifests").rglob("*")) or not any(p.is_file() for p in (model_store / "blobs").rglob("*")):
         raise RuntimeError("Ollama model store is incomplete; both manifests/ and blobs/ must contain files.")
     stage = WORKING / "ollama-model-dataset-stage"
     _clean_stage(stage)
