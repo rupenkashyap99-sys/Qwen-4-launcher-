@@ -1439,21 +1439,71 @@ def verify_ollama_public_endpoint(public_url: str, expected_model: str = OLLAMA_
 
 def verify_ollama_model_context(model: str = OLLAMA_MODEL_ALIAS,
                                 context: int = OLLAMA_CONTEXT) -> dict[str, Any]:
+    """Verify the configured context from Ollama's normalized parameters or Modelfile."""
+    import re
     import requests
-    response=requests.post(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/show",
-                           json={"name":model},timeout=60)
-    response.raise_for_status();data=response.json()
-    params=str(data.get("parameters","")).replace("="," ")
-    if f"num_ctx {context}" not in params:
-        raise RuntimeError("Ollama model does not report the required num_ctx "+str(context))
-    model_info=data.get("model_info",{})
-    native=[int(v) for k,v in model_info.items() if str(k).endswith("context_length") and isinstance(v,(int,float))]
+
+    response = requests.post(
+        f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/show",
+        json={"name": model},
+        timeout=60,
+    )
+    response.raise_for_status()
+    data = response.json()
+
+    def extract_num_ctx(value: Any) -> int | None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if str(key).strip().lower() == "num_ctx":
+                    try:
+                        return int(item)
+                    except (TypeError, ValueError):
+                        continue
+            value = "\\n".join(f"{key} {item}" for key, item in value.items())
+        if not isinstance(value, str):
+            return None
+        # Ollama versions may expose parameters as "num_ctx 65536",
+        # "num_ctx = 65536", or through the Modelfile text.
+        match = re.search(r"(?im)^\\s*num_ctx\\s*(?:=|:)??\\s*[\\\"']?(\\d+)", value)
+        return int(match.group(1)) if match else None
+
+    parameters = data.get("parameters", "")
+    modelfile = data.get("modelfile", "")
+    parameter_context = extract_num_ctx(parameters)
+    modelfile_context = extract_num_ctx(modelfile)
+    configured_context = parameter_context if parameter_context is not None else modelfile_context
+
+    if configured_context != int(context):
+        preview = str(parameters).strip().replace("\\n", " ")[:500]
+        modelfile_preview = str(modelfile).strip().replace("\\n", " ")[:500]
+        raise RuntimeError(
+            f"Ollama model {model!r} context mismatch: expected num_ctx={context}, "
+            f"found parameters={parameter_context!r}, Modelfile={modelfile_context!r}. "
+            f"Parameters preview: {preview!r}; Modelfile preview: {modelfile_preview!r}"
+        )
+
+    model_info = data.get("model_info", {})
+    native = [
+        int(value) for key, value in model_info.items()
+        if str(key).endswith("context_length") and isinstance(value, (int, float))
+    ]
     if not native:
-        raise RuntimeError("Model native context metadata is unavailable; 64K support cannot be verified.")
-    if max(native) < context:
-        raise RuntimeError("Model's declared native context is below the requested context.")
-    return {"model":model,"requested_context":context,"num_ctx_verified":True,
-            "native_context":max(native)}
+        raise RuntimeError(
+            "Model native context metadata is unavailable; configured num_ctx was found "
+            "but native 64K support cannot be verified."
+        )
+    if max(native) < int(context):
+        raise RuntimeError(
+            f"Model's declared native context ({max(native)}) is below requested context ({context})."
+        )
+    return {
+        "model": model,
+        "requested_context": int(context),
+        "num_ctx_verified": True,
+        "num_ctx_value": configured_context,
+        "num_ctx_source": "parameters" if parameter_context is not None else "modelfile",
+        "native_context": max(native),
+    }
 
 
 # Ollama key compatibility: the same private random key is used by the gateway and OpenCode.
