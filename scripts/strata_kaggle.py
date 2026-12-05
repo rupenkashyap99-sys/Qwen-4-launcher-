@@ -1462,7 +1462,7 @@ def verify_ollama_model_context(model: str = OLLAMA_MODEL_ALIAS,
             value = "\n".join(f"{key} {item}" for key, item in value.items())
         if not isinstance(value, str):
             return None
-        match = re.search(r"(?im)^\s*num_ctx\s*(?:=|:)?\s*['""]?(\d+)", value)
+        match = re.search(r"(?im)^\s*num_ctx\s*(?:=|:)?\s*(\d+)\b", value)
         return int(match.group(1)) if match else None
 
     parameters = data.get("parameters", "")
