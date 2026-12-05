@@ -290,6 +290,42 @@ def hardware_summary() -> dict[str, Any]:
             "gpu_count": len(inventory),
             "gpu_names": [g["name"] for g in inventory], "gpus": inventory, "torch": torch_info}
 
+def configure_ollama_gpu_visibility(gpu_ids: str = "") -> dict[str, Any]:
+    """Apply the Strata-style GPU_IDS selector before the Ollama daemon starts.
+
+    Empty GPU_IDS preserves Kaggle's full visible GPU set. A comma-separated
+    list selects physical nvidia-smi indices and is translated to
+    CUDA_VISIBLE_DEVICES for the Ollama process.
+    """
+    raw = str(gpu_ids or "").strip()
+    inventory = _gpu_inventory()
+    if not inventory:
+        raise RuntimeError("No NVIDIA GPUs are visible to configure for Ollama.")
+    if not raw:
+        os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+        selected = inventory
+        selection = "all visible GPUs (automatic)"
+    else:
+        try:
+            indices = [int(item.strip()) for item in raw.split(",")]
+        except ValueError as exc:
+            raise ValueError("GPU_IDS must be blank or a comma-separated list such as '0,1'.") from exc
+        if not indices or len(indices) != len(set(indices)) or any(index < 0 for index in indices):
+            raise ValueError("GPU_IDS must contain unique, non-negative GPU indices.")
+        by_index = {int(item["index"]): item for item in inventory}
+        missing = [index for index in indices if index not in by_index]
+        if missing:
+            raise ValueError(f"GPU_IDS references unavailable GPU indices: {missing}. Available: {sorted(by_index)}")
+        os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, indices))
+        selected = [by_index[index] for index in indices]
+        selection = ",".join(map(str, indices))
+    log("Ollama GPU visibility configured: " + selection)
+    return {"gpu_ids": raw, "selection": selection,
+            "visible_gpu_count": len(selected),
+            "gpu_names": [item["name"] for item in selected],
+            "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES", "all")}
+
+
 def default_gpu_list() -> str:
     return ",".join(str(g["index"]) for g in _gpu_inventory())
 
