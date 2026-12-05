@@ -1158,6 +1158,65 @@ def launch_ollama(model: str = OLLAMA_MODEL_ALIAS, gateway_port: int = 8000) -> 
     return str(ollama_openai_gateway(OLLAMA_PORT,gateway_port))
 
 
+def launch_ollama_stack(
+    model_root: Path,
+    source_model: str = OLLAMA_SOURCE_MODEL,
+    model_alias: str = OLLAMA_MODEL_ALIAS,
+    context: int = OLLAMA_CONTEXT,
+    ollama_port: int = OLLAMA_PORT,
+    gateway_port: int = 8000,
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    """Run the complete Ollama equivalent of Strata's single launch stage.
+
+    Starts/reuses the engine, waits for its native API, pulls the pinned model
+    only when absent, creates and verifies the context-configured alias, then
+    starts and authenticates the local OpenAI-compatible gateway before
+    exposing that gateway through a verified Cloudflare Quick Tunnel.
+    """
+    if source_model != OLLAMA_SOURCE_MODEL or model_alias != OLLAMA_MODEL_ALIAS:
+        raise ValueError("Only the pinned Qwen3.6 source model and verified 64K alias may be launched.")
+    if int(context) != OLLAMA_CONTEXT:
+        raise ValueError(f"This launcher requires the pinned {OLLAMA_CONTEXT}-token context.")
+    model_root = Path(model_root).resolve()
+    server_log = start_ollama_server(model_root, ollama_port)
+    engine_health = wait_ollama_health(timeout_seconds=900, port=ollama_port)
+
+    import requests
+    tags_response = requests.get(f"http://{OLLAMA_HOST}:{ollama_port}/api/tags", timeout=20)
+    tags_response.raise_for_status()
+    installed = [item.get("name", "") for item in tags_response.json().get("models", [])]
+    source_present = any(
+        name == source_model or name.startswith(source_model + ":")
+        for name in installed
+    )
+    pull_result = None
+    if not source_present:
+        pull_result = pull_ollama_model(source_model, model_root)
+    else:
+        log("Pinned source model already exists in the restored Ollama model store.")
+
+    model_build = create_ollama_64k_model(source_model, model_alias, context)
+    model_context = verify_ollama_model_context(model_alias, context)
+    ensure_api_key(api_key)
+    gateway_log = launch_ollama(model_alias, gateway_port=gateway_port)
+    gateway_auth = verify_ollama_gateway(gateway_port, expected_model=model_alias)
+    tunnel_url = start_ollama_quick_tunnel(gateway_port=gateway_port)
+
+    return {
+        "server_log": server_log,
+        "engine_health": engine_health,
+        "source_model_present_before_launch": source_present,
+        "model_pull": pull_result,
+        "model_build": model_build,
+        "model_context": model_context,
+        "gateway_log": gateway_log,
+        "gateway_auth": gateway_auth,
+        "tunnel_url": tunnel_url,
+        "model_id": model_alias,
+    }
+
+
 def verify_ollama_gateway(gateway_port: int = 8000, expected_model: str = OLLAMA_MODEL_ALIAS) -> dict[str, Any]:
     import requests
     base=f"http://127.0.0.1:{gateway_port}"
