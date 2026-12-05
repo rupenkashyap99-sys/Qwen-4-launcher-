@@ -272,6 +272,34 @@ class OllamaKaggleTests(unittest.TestCase):
                 self.assertTrue(sk.restore_ollama_model_cache("owner", "slug", model_store))
             self.assertEqual((model_store / payloads["blob-file"][0]).read_bytes(), b"model-blob")
 
+    def test_model_cache_restore_supports_qwen_style_symlink_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dataset, model_store = root / "dataset", root / "model-store"
+            dataset.mkdir()
+            payloads = {
+                "manifest-file": ("manifests/registry.ollama.ai/library/qwen3.6/manifest.json", b'{"schemaVersion":2}'),
+                "blob-file": ("blobs/sha256-abcd", b"model-blob"),
+            }
+            entries = []
+            for dataset_name, (relative, data) in payloads.items():
+                (dataset / dataset_name).write_bytes(data)
+                entries.append({"dataset_name": dataset_name, "relative_path": relative,
+                                "size": len(data), "sha256": sk._sha256(dataset / dataset_name)})
+            manifest = {"format": sk.MODEL_CACHE_FORMAT, "model": sk.OLLAMA_SOURCE_MODEL, "files": entries}
+            (dataset / "ollama-cache-manifest.json").write_text(json.dumps(manifest))
+            with patch.object(sk, "find_attached_dataset", return_value=dataset):
+                self.assertTrue(sk.restore_ollama_model_cache(
+                    "owner", "slug", model_store, restore_mode="symlink"))
+            self.assertTrue((model_store / "blobs/sha256-abcd").is_symlink())
+            self.assertEqual((model_store / "blobs/sha256-abcd").read_bytes(), b"model-blob")
+
+    def test_notebook_uses_qwen_style_root_model_directory_and_restore_mode(self):
+        source = "\\n".join("".join(c.get("source", [])) for c in self.notebook["cells"])
+        self.assertIn('MODEL_CACHE_DIR = "/root/strata-local"', source)
+        self.assertIn("restore_mode=MODEL_RESTORE_MODE", source)
+        self.assertIn("workers=8", source)
+
     def test_model_cache_restore_rejects_legacy_format(self):
         with tempfile.TemporaryDirectory() as tmp:
             dataset = Path(tmp)
