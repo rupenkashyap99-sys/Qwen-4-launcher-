@@ -1151,14 +1151,10 @@ def ollama_openai_gateway(ollama_port: int = OLLAMA_PORT, gateway_port: int = 80
 
 
 def launch_ollama(model: str = OLLAMA_MODEL_ALIAS, gateway_port: int = 8000) -> str:
-    import requests
+    """Verify the configured alias and start the authenticated gateway without a warm-up inference."""
     if model != OLLAMA_MODEL_ALIAS:
         raise ValueError("Only the verified 64K Qwen3.6 coding alias may be launched.")
     verify_ollama_model_context(model, OLLAMA_CONTEXT)
-    warm = requests.post(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/chat",
-        json={"model":model,"messages":[{"role":"user","content":"Reply with OK."}],
-              "stream":False,"options":{"num_ctx":OLLAMA_CONTEXT,"num_predict":1}},timeout=600)
-    warm.raise_for_status()
     return str(ollama_openai_gateway(OLLAMA_PORT,gateway_port))
 
 
