@@ -15,6 +15,8 @@ OLLAMA_HOST = "127.0.0.1"
 OLLAMA_PORT = 11434
 GATEWAY_PORT = 8080
 OLLAMA_SOURCE_MODEL = "qwen3.6:35b-a3b-coding"
+# Backward-compatible alias used by older notebook cells.
+OLLAMA_MODEL_ALIAS = OLLAMA_SOURCE_MODEL
 OLLAMA_CONTEXT = 65536
 OLLAMA_QUANTIZATION = "Q4_K_M"
 MODEL_CACHE_FORMAT = "devzonex.ollama-model-cache.v1"
