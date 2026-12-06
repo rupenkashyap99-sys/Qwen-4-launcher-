@@ -43,7 +43,7 @@ def run_command(command: list[str], *, check=True, timeout=None, env=None, captu
     result = subprocess.run(command, text=True, stdout=subprocess.PIPE if capture else None,
         stderr=subprocess.STDOUT if capture else None, env=env, timeout=timeout, check=False)
     output = redact((result.stdout or "") if capture else "")
-    if output.strip(): print(output, end="" if output.endswith("\\n") else "\\n", flush=True)
+    if output.strip(): print(output, end="" if output.endswith("\n") else "\n", flush=True)
     if check and result.returncode:
         raise RuntimeError(f"Command failed ({result.returncode}): {redact(' '.join(command))}\\n{output[-5000:]}")
     return subprocess.CompletedProcess(command, result.returncode, output if capture else None, None)
@@ -59,7 +59,7 @@ def kaggle_env(username: str, secret_name="KAGGLE_API_TOKEN"):
     if not token: raise RuntimeError("Kaggle API token secret is empty.")
     home = Path("/tmp/devzonex-kaggle-home"); config = home / ".kaggle"
     config.mkdir(parents=True, exist_ok=True)
-    token_path = config / "access_token"; token_path.write_text(token + "\\n"); token_path.chmod(0o600)
+    token_path = config / "access_token"; token_path.write_text(token + "\n"); token_path.chmod(0o600)
     env = os.environ.copy()
     env.update({"HOME":str(home),"TMPDIR":"/kaggle/working/tmp","XDG_CACHE_HOME":str(home/".cache"),
                 "KAGGLE_CONFIG_DIR":str(config),"KAGGLE_USERNAME":username})
@@ -391,7 +391,7 @@ def run_plan(family,variant,context,vision,gpu_list,data_dir):
 
 def ensure_api_key(value=None):
     key=(value or os.environ.get("OLLAMA_API_KEY") or "").strip() or secrets.token_urlsafe(32)
-    API_KEY_FILE.write_text(key+"\\n"); API_KEY_FILE.chmod(0o600); os.environ["OLLAMA_API_KEY"]=key
+    API_KEY_FILE.write_text(key+"\n"); API_KEY_FILE.chmod(0o600); os.environ["OLLAMA_API_KEY"]=key
     return key
 
 def _read_key():
@@ -657,7 +657,7 @@ def verify_public_endpoint(public_url,expected_model=OLLAMA_SOURCE_MODEL):
 
 def _write_dataset_metadata(stage,username,slug,title,description):
     (stage/"dataset-metadata.json").write_text(json.dumps({"title":title,"id":username+"/"+slug,"licenses":[{"name":"other"}],
-        "description":description+" Model files retain upstream license terms. Private by default."},indent=2)+"\\n")
+        "description":description+" Model files retain upstream license terms. Private by default."},indent=2)+"\n")
 
 def _clean_stage(stage):
     if Path(stage).exists(): shutil.rmtree(stage)
@@ -686,7 +686,7 @@ def upload_model_cache(data_dir,username,slug,family,variant,env,license_confirm
         (stage/name).symlink_to(p.resolve())
         entries.append({"dataset_name":name,"relative_path":rel,"size":p.stat().st_size,"sha256":_sha256(p)})
     manifest={"format":MODEL_CACHE_FORMAT,"model":OLLAMA_SOURCE_MODEL,"files":entries,"total_bytes":sum(x["size"] for x in entries)}
-    (stage/"ollama-cache-manifest.json").write_text(json.dumps(manifest,indent=2)+"\\n")
+    (stage/"ollama-cache-manifest.json").write_text(json.dumps(manifest,indent=2)+"\n")
     _write_dataset_metadata(stage,username,slug,"DevZoneX Ollama Model Cache","Private native Ollama manifests and blobs.")
     attached=find_attached_dataset(username,slug,"ollama-cache-manifest.json")
     if attached and not force:
@@ -707,7 +707,7 @@ def upload_runtime_cache(username,slug,env,force=False):
           "ollama_version":subprocess.run(["ollama","--version"],text=True,capture_output=True,timeout=30).stdout.strip(),
           "gpu_names":hardware_summary()["gpu_names"],"cloudflared_version":version,
           "note":"Ollama is installed per Kaggle session; only portable metadata and cloudflared are cached."}
-    (stage/"runtime-manifest.json").write_text(json.dumps(meta,indent=2)+"\\n")
+    (stage/"runtime-manifest.json").write_text(json.dumps(meta,indent=2)+"\n")
     if Path(cloud).is_file(): shutil.copy2(cloud,stage/"cloudflared"); (stage/"cloudflared").chmod(0o755)
     _write_dataset_metadata(stage,username,slug,"DevZoneX Ollama Runtime Cache","Portable Ollama runtime metadata and cloudflared binary.")
     attached=find_attached_dataset(username,slug,"runtime-manifest.json")
