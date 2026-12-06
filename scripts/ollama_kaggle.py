@@ -392,7 +392,7 @@ def run_plan(family,variant,context,vision,gpu_list,data_dir):
 def generate_api_key():
     """Generate a high-entropy Ollama gateway key using the repo's CLI-style prefix."""
     alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-    return "sk-ollama-"+"".join(secrets.choice(alphabet) for _ in range(35))
+    return "sk-ollama-"+"".join(secrets.choice(alphabet) for _ in range(25))
 
 def ensure_api_key(value=None):
     """Create once, persist securely, and reuse the same key across notebook reruns."""
