@@ -389,16 +389,51 @@ def run_plan(family,variant,context,vision,gpu_list,data_dir):
             "hardware":hw,"download":"only if model is absent from restored Ollama store"}
     print(json.dumps(result,indent=2)); return json.dumps(result,indent=2)
 
+def generate_api_key():
+    """Generate a high-entropy Ollama gateway key using the repo's CLI-style prefix."""
+    alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    return "sk-ollama-"+"".join(secrets.choice(alphabet) for _ in range(35))
+
 def ensure_api_key(value=None):
-    key=(value or os.environ.get("OLLAMA_API_KEY") or "").strip() or secrets.token_urlsafe(32)
-    API_KEY_FILE.write_text(key+"\n"); API_KEY_FILE.chmod(0o600); os.environ["OLLAMA_API_KEY"]=key
+    """Create once, persist securely, and reuse the same key across notebook reruns."""
+    existing=""
+    if API_KEY_FILE.is_file():
+        existing=API_KEY_FILE.read_text(encoding="utf-8").replace(r"\n","").strip()
+    key=(value or os.environ.get("OLLAMA_API_KEY") or existing).strip()
+    if not key:
+        key=generate_api_key()
+    API_KEY_FILE.parent.mkdir(parents=True,exist_ok=True)
+    API_KEY_FILE.write_text(key+"\n",encoding="utf-8")
+    API_KEY_FILE.chmod(0o600)
+    os.environ["OLLAMA_API_KEY"]=key
     return key
 
 def _read_key():
-    key=os.environ.get("OLLAMA_API_KEY","").strip()
-    if not key and API_KEY_FILE.is_file(): key=API_KEY_FILE.read_text().strip()
-    if not key: raise RuntimeError("Ollama API key unavailable; run ensure_api_key().")
+    key=os.environ.get("OLLAMA_API_KEY","").replace(r"\n","").strip()
+    if not key and API_KEY_FILE.is_file():
+        key=API_KEY_FILE.read_text(encoding="utf-8").replace(r"\n","").strip()
+    if not key:
+        raise RuntimeError("Ollama API key unavailable; launch Ollama first to generate it.")
     return key
+
+def show_api_key():
+    """Print the current key for explicit, private user retrieval."""
+    key=_read_key()
+    print(key,flush=True)
+    return key
+
+def _cli():
+    import argparse
+    parser=argparse.ArgumentParser(description="DevZoneX Ollama Kaggle helper")
+    parser.add_argument("--show-key",action="store_true",help="Print the existing gateway API key")
+    args=parser.parse_args()
+    if args.show_key:
+        show_api_key()
+    else:
+        parser.print_help()
+
+if __name__=="__main__":
+    _cli()
 
 def _session_valid(token):
     expiry=_SESSIONS.get(token)
