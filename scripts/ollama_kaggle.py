@@ -732,34 +732,78 @@ def start_quick_tunnel(existing_url=None, log_path=None):
     )
 
 def verify_public_endpoint(public_url,expected_model=OLLAMA_SOURCE_MODEL):
+    """Verify auth and public inference using SSE so Cloudflare receives streamed bytes."""
     import requests
-    base=public_url.rstrip("/"); unauth=requests.get(base+"/v1/models",timeout=20)
-    if unauth.status_code not in (401,403): raise RuntimeError(f"Public endpoint did not reject unauthenticated access: HTTP {unauth.status_code}")
+    base=public_url.rstrip("/")
+    unauth=requests.get(base+"/v1/models",timeout=20)
+    if unauth.status_code not in (401,403):
+        raise RuntimeError(f"Public endpoint did not reject unauthenticated access: HTTP {unauth.status_code}")
     headers={"Authorization":"Bearer "+_read_key(),"Content-Type":"application/json"}
-    r=requests.get(base+"/v1/models",headers=headers,timeout=30); r.raise_for_status()
+    r=requests.get(base+"/v1/models",headers=headers,timeout=30)
+    r.raise_for_status()
     ids=[x.get("id") for x in r.json().get("data",[]) if isinstance(x,dict)]
     model=expected_model if expected_model in ids else (expected_model+":latest" if expected_model+":latest" in ids else None)
-    if not model: raise RuntimeError("Expected model not advertised by Ollama gateway: "+str(ids))
-    chat=requests.post(base+"/v1/chat/completions",headers=headers,json={
+    if not model:
+        raise RuntimeError("Expected model not advertised by Ollama gateway: "+str(ids))
+
+    payload={
         "model":model,
         "messages":[{"role":"user","content":"Reply exactly: Ollama connection working."}],
         "think":False,
         "reasoning_effort":"none",
         "max_tokens":128,
-        "stream":False,
-    },timeout=600)
-    chat.raise_for_status()
-    choices=chat.json().get("choices",[])
-    message=choices[0].get("message",{}) if choices else {}
-    answer=message.get("content","")
+        "stream":True,
+    }
+    first_byte_at=None
+    answer_parts=[]
+    reasoning_parts=[]
+    with requests.post(base+"/v1/chat/completions",headers=headers,json=payload,
+                       stream=True,timeout=(20,600)) as chat:
+        chat.raise_for_status()
+        for raw_line in chat.iter_lines(decode_unicode=True):
+            if not raw_line:
+                continue
+            if first_byte_at is None:
+                first_byte_at=time.monotonic()
+            line=raw_line.strip()
+            if line.startswith("data:"):
+                line=line[5:].strip()
+            if line=="[DONE]":
+                break
+            try:
+                event=json.loads(line)
+            except (TypeError,ValueError):
+                continue
+            choices=event.get("choices",[])
+            if not choices:
+                continue
+            delta=choices[0].get("delta",{}) or {}
+            content=delta.get("content")
+            reasoning=delta.get("reasoning") or delta.get("reasoning_content")
+            if isinstance(content,str) and content:
+                answer_parts.append(content)
+                print(content,end="",flush=True)
+            if isinstance(reasoning,str) and reasoning:
+                reasoning_parts.append(reasoning)
+
+    answer="".join(answer_parts)
+    reasoning="".join(reasoning_parts)
     if not answer:
         raise RuntimeError(
-            "Authenticated generation returned no final content. "
-            "finish_reason="+str(choices[0].get("finish_reason") if choices else None)+
-            "; reasoning="+str(message.get("reasoning","") or message.get("reasoning_content",""))[:500]
+            "Public streaming generation returned no final content. "
+            "Reasoning received: "+str(bool(reasoning))+
+            ". Check Ollama thinking/template behavior."
         )
-    print("Authenticated test response:",str(answer)[:400]); print("OpenCode base URL:",base+"/v1")
-    return {"model_id":model,"url":base,"unauthenticated_status":unauth.status_code,"authenticated_status":chat.status_code}
+    print("\\nAuthenticated streaming test: PASS")
+    print("OpenCode base URL:",base+"/v1")
+    return {
+        "model_id":model,
+        "url":base,
+        "unauthenticated_status":unauth.status_code,
+        "authenticated_status":200,
+        "streaming":True,
+        "first_event_received":first_byte_at is not None,
+    }
 
 def _write_dataset_metadata(stage,username,slug,title,description):
     (stage/"dataset-metadata.json").write_text(json.dumps({"title":title,"id":username+"/"+slug,"licenses":[{"name":"other"}],
