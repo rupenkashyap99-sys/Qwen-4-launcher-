@@ -442,9 +442,54 @@ def _session_valid(token):
     return True
 
 def _gateway_server(ollama_port=OLLAMA_PORT,gateway_port=GATEWAY_PORT):
+    """Reuse a healthy gateway; only restart a server owned by this module.
+
+    Never kill an unknown process that happens to own the configured port.
+    """
+    global _GATEWAY_SERVER
     from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
     from urllib.parse import urlsplit
-    import requests
+    import requests, socket
+
+    health_url=f"http://127.0.0.1:{int(gateway_port)}/health"
+    try:
+        health=requests.get(health_url,timeout=5)
+        payload=health.json() if health.ok else {}
+    except Exception:
+        health=None
+        payload={}
+
+    if (health is not None and health.ok and payload.get("status")=="ok"
+            and payload.get("engine")=="ollama" and payload.get("model_ready")):
+        log(f"Reusing existing healthy Ollama gateway on 127.0.0.1:{gateway_port}.")
+        return _GATEWAY_SERVER
+
+    # We can safely restart only a server object created by this loaded helper.
+    if _GATEWAY_SERVER is not None:
+        try:
+            _GATEWAY_SERVER.shutdown()
+        except Exception:
+            pass
+        try:
+            _GATEWAY_SERVER.server_close()
+        except Exception:
+            pass
+        _GATEWAY_SERVER=None
+
+    # A listener we do not own must never be killed automatically.
+    probe=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+    try:
+        occupied=probe.connect_ex(("127.0.0.1",int(gateway_port)))==0
+    finally:
+        probe.close()
+    if occupied:
+        detail=f"HTTP {health.status_code}" if health is not None else "no valid Ollama gateway health response"
+        raise RuntimeError(
+            f"Port {gateway_port} is already occupied, but its /health endpoint is not a healthy "
+            f"Ollama gateway ({detail}). The process is not owned by this helper, so it was not killed. "
+            "Inspect the listener or restart the Kaggle runtime if it is stale."
+        )
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args): pass
         def send_json(self,status,data):
@@ -498,8 +543,26 @@ def _gateway_server(ollama_port=OLLAMA_PORT,gateway_port=GATEWAY_PORT):
             except Exception as e:
                 try: self.send_json(502,{"error":{"message":"Ollama upstream unavailable: "+str(e)[:200]}})
                 except Exception: pass
-    server=ThreadingHTTPServer(("127.0.0.1",int(gateway_port)),Handler); server.daemon_threads=True
+    try:
+        server=ThreadingHTTPServer(("127.0.0.1",int(gateway_port)),Handler)
+    except OSError as exc:
+        # Close the small race where another healthy launcher bound the port
+        # after our initial health/socket checks.
+        try:
+            health=requests.get(health_url,timeout=5)
+            payload=health.json() if health.ok else {}
+            if health.ok and payload.get("status")=="ok" and payload.get("engine")=="ollama" and payload.get("model_ready"):
+                log(f"Another launcher started a healthy gateway on port {gateway_port}; reusing it.")
+                return _GATEWAY_SERVER
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"Could not bind Ollama gateway to port {gateway_port}: {exc}. "
+            "The port became occupied during startup; no process was killed."
+        ) from exc
+    server.daemon_threads=True
     threading.Thread(target=server.serve_forever,daemon=True,name="ollama-auth-gateway").start()
+    log(f"Started authenticated Ollama gateway on 127.0.0.1:{gateway_port}.")
     return server
 
 def launch_ollama(family,variant,context,vision,gpu_list,data_dir,gateway_port=GATEWAY_PORT):
