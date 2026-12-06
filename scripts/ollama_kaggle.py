@@ -568,7 +568,6 @@ def _gateway_server(ollama_port=OLLAMA_PORT,gateway_port=GATEWAY_PORT):
 def launch_ollama(family,variant,context,vision,gpu_list,data_dir,gateway_port=GATEWAY_PORT):
     global _GATEWAY_SERVER
     import requests
-    if _GATEWAY_SERVER is not None: _GATEWAY_SERVER.shutdown(); _GATEWAY_SERVER.server_close()
     configure_ollama_gpus(gpu_list)
     start_ollama_server(data_dir)
     wait_ollama_health()
