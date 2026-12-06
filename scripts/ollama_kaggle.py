@@ -153,11 +153,17 @@ def run_streaming(command, *, check=True, timeout=None, env=None, heartbeat_inte
             else:
                 print(safe_piece,end="" if safe_piece.endswith("\n") else "\n",flush=True)
     finally:
+        # EOF on stdout can arrive just before the child process exits. Do not
+        # terminate a successful Ollama pull during that small shutdown window.
         if proc.poll() is None:
-            os.killpg(proc.pid,signal.SIGTERM)
-            try: proc.wait(timeout=5)
+            try:
+                proc.wait(timeout=30)
             except subprocess.TimeoutExpired:
-                os.killpg(proc.pid,signal.SIGKILL); proc.wait()
+                os.killpg(proc.pid,signal.SIGTERM)
+                try: proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid,signal.SIGKILL)
+                    proc.wait()
         reader.join(timeout=2)
         proc.stdout.close()
     output=redact("".join(captured))
