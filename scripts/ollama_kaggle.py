@@ -514,7 +514,7 @@ def install_cloudflared_if_missing():
 
 def _extract_tunnel_url(text):
     """Extract the ephemeral Quick Tunnel hostname from cloudflared output."""
-    match = re.search(r"https://[A-Za-z0-9-]+\\.trycloudflare\\.com", text)
+    match = re.search(r"https://[A-Za-z0-9-]+\.trycloudflare\.com", text)
     return match.group(0) if match else None
 
 def start_quick_tunnel(existing_url=None, log_path=None):
