@@ -74,9 +74,8 @@ def run_streaming(command, *, check=True, timeout=None, env=None, heartbeat_inte
                   heartbeat_label="Command", progress_paths=None):
     """Run a command with carriage-return-aware streaming and directory heartbeats.
 
-    Ollama (like Strata) may emit progress updates terminated by CR rather than LF.
-    Read raw chunks and split on both separators so progress is rendered as updates,
-    not buffered until a newline or expanded into repeated notebook output lines.
+    Ollama may emit progress updates terminated by CR rather than LF. Read raw
+    chunks and split on both separators so updates are handled correctly.
     """
     child_env=os.environ.copy()
     if env: child_env.update(env)
@@ -101,8 +100,8 @@ def run_streaming(command, *, check=True, timeout=None, env=None, heartbeat_inte
                     piece=bytes(pending[:split_at+1])
                     del pending[:split_at+1]
                     # Treat CRLF as one line ending, but preserve standalone CR updates.
-                    if separator==13 and pending[:1]==b"\\n":
-                        piece+=b"\\n"
+                    if separator==13 and pending[:1]==b"\n":
+                        piece+=b"\n"
                         del pending[:1]
                     q.put(piece)
             if pending: q.put(bytes(pending))
@@ -143,16 +142,16 @@ def run_streaming(command, *, check=True, timeout=None, env=None, heartbeat_inte
                         details.append(f"{path}: {count} files, {size/(1024**3):.2f} GiB{change}")
                         previous_snapshots[label]=(count,size)
                     elapsed=int(now-(deadline-timeout)) if deadline and timeout else int(now-last)
-                    log(f"{heartbeat_label} still running ({elapsed}s elapsed)." + (("\\n  "+"\\n  ".join(details)) if details else ""))
+                    log(f"{heartbeat_label} still running ({elapsed}s elapsed)." + (("\n  "+"\n  ".join(details)) if details else ""))
                     last=now
                 continue
             if item is None: eof=True; continue
             piece=item.decode("utf-8",errors="replace")
             safe_piece=redact(piece); captured.append(piece)
-            if piece.endswith("\\r") and not piece.endswith("\\r\\n"):
-                print("\\r"+safe_piece.rstrip("\\r"),end="",flush=True)
+            if piece.endswith("\r") and not piece.endswith("\r\n"):
+                print("\r"+safe_piece.rstrip("\r"),end="",flush=True)
             else:
-                print(safe_piece,end="" if safe_piece.endswith("\\n") else "\\n",flush=True)
+                print(safe_piece,end="" if safe_piece.endswith("\n") else "\n",flush=True)
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid,signal.SIGTERM)
@@ -164,7 +163,7 @@ def run_streaming(command, *, check=True, timeout=None, env=None, heartbeat_inte
     output=redact("".join(captured))
     result=subprocess.CompletedProcess(command,proc.returncode,output,None)
     if check and result.returncode:
-        raise RuntimeError(f"Command failed ({result.returncode}): {' '.join(command)}\\n{output[-5000:]}")
+        raise RuntimeError(f"Command failed ({result.returncode}): {' '.join(command)}\n{output[-5000:]}")
     return result
 
 def _gpu_inventory():
