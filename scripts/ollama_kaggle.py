@@ -513,28 +513,115 @@ def install_cloudflared_if_missing():
     CLOUDFLARED_BIN.chmod(0o755); run_command([str(CLOUDFLARED_BIN),"--version"],timeout=60)
 
 def _extract_tunnel_url(text):
-    m=re.search(r"https://[A-Za-z0-9-]+\\.trycloudflare\\.com",text); return m.group(0) if m else None
+    """Extract the ephemeral Quick Tunnel hostname from cloudflared output."""
+    match = re.search(r"https://[A-Za-z0-9-]+\\.trycloudflare\\.com", text)
+    return match.group(0) if match else None
 
-def start_quick_tunnel(existing_url=None,log_path=None):
+def start_quick_tunnel(existing_url=None, log_path=None):
+    """Start/reuse a Quick Tunnel, capture its URL, then verify its public health."""
     global _CLOUDFLARED_PROCESS
     import requests
-    if not requests.get(f"http://127.0.0.1:{GATEWAY_PORT}/health",timeout=8).ok: raise RuntimeError("Gateway health failed; tunnel not started.")
+
+    local_health_url = f"http://127.0.0.1:{GATEWAY_PORT}/health"
+    try:
+        local_response = requests.get(local_health_url, timeout=8)
+        if not local_response.ok:
+            raise RuntimeError(f"Local gateway health returned HTTP {local_response.status_code}.")
+    except Exception as exc:
+        raise RuntimeError(f"Gateway health failed; refusing to start Cloudflare tunnel: {exc}") from exc
+
+    # Reuse a caller-supplied URL only when it still reaches this gateway.
     if existing_url:
-        if requests.get(existing_url.rstrip("/")+"/health",timeout=12).ok: return existing_url.rstrip("/")
-        raise RuntimeError("Provided tunnel URL is not healthy.")
-    install_cloudflared_if_missing(); log_path=Path(log_path or WORKING/"cloudflared-ollama.log")
-    with log_path.open("w") as out:
-        _CLOUDFLARED_PROCESS=subprocess.Popen([str(CLOUDFLARED_BIN),"tunnel","--no-autoupdate","--protocol","http2","--edge-ip-version","4","--url",f"http://127.0.0.1:{GATEWAY_PORT}"],
-            stdout=out,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL,start_new_session=True)
-    deadline=time.monotonic()+180
-    while time.monotonic()<deadline:
-        if _CLOUDFLARED_PROCESS.poll() is not None: raise RuntimeError("cloudflared exited: "+log_path.read_text(errors="replace")[-2500:])
-        time.sleep(2); url=_extract_tunnel_url(log_path.read_text(errors="replace"))
-        if url:
+        candidate = existing_url.rstrip("/")
+        try:
+            response = requests.get(candidate + "/health", timeout=12)
+            if response.ok:
+                log("Reusing the supplied healthy Cloudflare URL: " + candidate)
+                return candidate
+        except Exception:
+            pass
+        log("Supplied Cloudflare URL is stale; starting a new Quick Tunnel.")
+
+    install_cloudflared_if_missing()
+    log_path = Path(log_path or (WORKING / "cloudflared-ollama.log"))
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Reuse the URL from a previous cloudflared process/log if it is still live.
+    if log_path.exists():
+        previous = _extract_tunnel_url(log_path.read_text(encoding="utf-8", errors="replace"))
+        if previous:
             try:
-                if requests.get(url+"/health",timeout=10).ok: log("Cloudflare tunnel health verified."); return url
-            except Exception: pass
-    raise TimeoutError("Cloudflare Quick Tunnel did not become healthy.")
+                response = requests.get(previous + "/health", timeout=8)
+                if response.ok:
+                    log("Reusing URL from the existing Cloudflare log: " + previous)
+                    return previous
+            except Exception:
+                pass
+
+    # Match the original Strata Quick Tunnel launch command.
+    with log_path.open("w", encoding="utf-8") as output:
+        _CLOUDFLARED_PROCESS = subprocess.Popen(
+            [
+                str(CLOUDFLARED_BIN), "tunnel", "--no-autoupdate",
+                "--url", f"http://127.0.0.1:{GATEWAY_PORT}",
+            ],
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            text=True,
+        )
+
+    # Stage 1: wait only for cloudflared to print/register its public URL.
+    url_deadline = time.monotonic() + 120
+    tunnel_url = None
+    while time.monotonic() < url_deadline:
+        if _CLOUDFLARED_PROCESS.poll() is not None:
+            details = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+            raise RuntimeError("cloudflared exited before publishing a Quick Tunnel URL:\n" + details)
+        try:
+            log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            log_text = ""
+        tunnel_url = _extract_tunnel_url(log_text)
+        if tunnel_url:
+            log("Cloudflare Quick Tunnel URL detected: " + tunnel_url)
+            break
+        time.sleep(2)
+
+    if not tunnel_url:
+        details = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+        raise TimeoutError("cloudflared did not publish a trycloudflare.com URL within 120 seconds:\n" + details)
+
+    # Stage 2: URL capture is complete; independently retry the public health check.
+    health_deadline = time.monotonic() + 120
+    last_health = "no public response yet"
+    while time.monotonic() < health_deadline:
+        if _CLOUDFLARED_PROCESS.poll() is not None:
+            details = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+            raise RuntimeError("cloudflared exited during public health verification:\n" + details)
+        try:
+            response = requests.get(tunnel_url + "/health", timeout=10)
+            if response.ok:
+                try:
+                    payload = response.json()
+                except Exception:
+                    payload = {}
+                if payload.get("status") in (None, "ok"):
+                    log("Cloudflare tunnel public health verified: " + tunnel_url)
+                    return tunnel_url
+                last_health = f"HTTP {response.status_code}; body={payload}"
+            else:
+                last_health = f"HTTP {response.status_code}"
+        except Exception as exc:
+            last_health = str(exc)
+        time.sleep(3)
+
+    details = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+    raise TimeoutError(
+        f"Quick Tunnel URL was captured ({tunnel_url}) but public /health did not pass within 120 seconds. "
+        f"Last check: {last_health}\nCloudflared log:\n{details}"
+    )
 
 def verify_public_endpoint(public_url,expected_model=OLLAMA_SOURCE_MODEL):
     import requests
