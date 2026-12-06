@@ -72,26 +72,54 @@ def install_kaggle_cli(env=None):
 
 def run_streaming(command, *, check=True, timeout=None, env=None, heartbeat_interval=None,
                   heartbeat_label="Command", progress_paths=None):
+    """Run a command with carriage-return-aware streaming and directory heartbeats.
+
+    Ollama (like Strata) may emit progress updates terminated by CR rather than LF.
+    Read raw chunks and split on both separators so progress is rendered as updates,
+    not buffered until a newline or expanded into repeated notebook output lines.
+    """
     child_env=os.environ.copy()
     if env: child_env.update(env)
     child_env.setdefault("PYTHONUNBUFFERED","1")
+    child_env.setdefault("PYTHONIOENCODING","utf-8")
     proc=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,env=child_env,
                           bufsize=8192,start_new_session=True)
+    if proc.stdout is None:
+        raise RuntimeError("Could not capture process output.")
     q=queue.Queue(); captured=[]
     def pump():
+        pending=bytearray()
         try:
-            for line in iter(proc.stdout.readline,b""): q.put(line)
-        finally: q.put(None)
+            while True:
+                chunk=proc.stdout.read1(4096)
+                if not chunk: break
+                pending.extend(chunk)
+                while True:
+                    split_at=next((i for i,b in enumerate(pending) if b in (10,13)),None)
+                    if split_at is None: break
+                    separator=pending[split_at]
+                    piece=bytes(pending[:split_at+1])
+                    del pending[:split_at+1]
+                    # Treat CRLF as one line ending, but preserve standalone CR updates.
+                    if separator==13 and pending[:1]==b"\\n":
+                        piece+=b"\\n"
+                        del pending[:1]
+                    q.put(piece)
+            if pending: q.put(bytes(pending))
+        finally:
+            q.put(None)
     reader=threading.Thread(target=pump,daemon=True); reader.start()
     deadline=time.monotonic()+timeout if timeout else None
     last=time.monotonic(); eof=False
+    previous_snapshots={}
     try:
         while not eof:
             if deadline and time.monotonic()>=deadline and proc.poll() is None:
                 os.killpg(proc.pid,signal.SIGTERM)
                 try: proc.wait(timeout=5)
-                except subprocess.TimeoutExpired: os.killpg(proc.pid,signal.SIGKILL); proc.wait()
-                raise TimeoutError(f"Command timed out after {timeout}s: {' '.join(command)}")
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid,signal.SIGKILL); proc.wait()
+                raise TimeoutError(f"Command timed out after {timeout}s: {' '.join(command)}. Recent output: {redact(''.join(captured)[-3000:])}")
             try: item=q.get(timeout=.5)
             except queue.Empty:
                 now=time.monotonic()
@@ -102,28 +130,41 @@ def run_streaming(command, *, check=True, timeout=None, env=None, heartbeat_inte
                         if Path(path).exists():
                             for root,dirs,files in os.walk(path,followlinks=False):
                                 dirs[:]=[d for d in dirs if not (Path(root)/d).is_symlink()]
-                                for f in files:
-                                    fp=Path(root)/f
+                                for name in files:
+                                    fp=Path(root)/name
                                     try:
                                         if not fp.is_symlink(): count+=1; size+=fp.stat().st_size
                                     except OSError: pass
-                        details.append(f"{path}: {count} files, {size/1024**3:.2f} GiB")
-                    log(f"{heartbeat_label} still running." + (("\\n  "+"\\n  ".join(details)) if details else ""))
+                        label=str(path); previous=previous_snapshots.get(label)
+                        change=""
+                        if previous is not None:
+                            delta=size-previous[1]
+                            if delta>0: change=f", +{delta/(1024**2):.1f} MiB since last check"
+                        details.append(f"{path}: {count} files, {size/(1024**3):.2f} GiB{change}")
+                        previous_snapshots[label]=(count,size)
+                    elapsed=int(now-(deadline-timeout)) if deadline and timeout else int(now-last)
+                    log(f"{heartbeat_label} still running ({elapsed}s elapsed)." + (("\\n  "+"\\n  ".join(details)) if details else ""))
                     last=now
                 continue
             if item is None: eof=True; continue
-            piece=item.decode("utf-8",errors="replace"); captured.append(piece)
-            print(redact(piece),end="",flush=True)
+            piece=item.decode("utf-8",errors="replace")
+            safe_piece=redact(piece); captured.append(piece)
+            if piece.endswith("\\r") and not piece.endswith("\\r\\n"):
+                print("\\r"+safe_piece.rstrip("\\r"),end="",flush=True)
+            else:
+                print(safe_piece,end="" if safe_piece.endswith("\\n") else "\\n",flush=True)
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid,signal.SIGTERM)
             try: proc.wait(timeout=5)
-            except subprocess.TimeoutExpired: os.killpg(proc.pid,signal.SIGKILL); proc.wait()
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid,signal.SIGKILL); proc.wait()
         reader.join(timeout=2)
-        if proc.stdout: proc.stdout.close()
+        proc.stdout.close()
     output=redact("".join(captured))
     result=subprocess.CompletedProcess(command,proc.returncode,output,None)
-    if check and result.returncode: raise RuntimeError(f"Command failed ({result.returncode}): {' '.join(command)}\\n{output[-5000:]}")
+    if check and result.returncode:
+        raise RuntimeError(f"Command failed ({result.returncode}): {' '.join(command)}\\n{output[-5000:]}")
     return result
 
 def _gpu_inventory():
