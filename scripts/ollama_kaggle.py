@@ -634,9 +634,24 @@ def verify_public_endpoint(public_url,expected_model=OLLAMA_SOURCE_MODEL):
     ids=[x.get("id") for x in r.json().get("data",[]) if isinstance(x,dict)]
     model=expected_model if expected_model in ids else (expected_model+":latest" if expected_model+":latest" in ids else None)
     if not model: raise RuntimeError("Expected model not advertised by Ollama gateway: "+str(ids))
-    chat=requests.post(base+"/v1/chat/completions",headers=headers,json={"model":model,"messages":[{"role":"user","content":"Reply exactly: Ollama connection working."}],"max_tokens":32,"stream":False},timeout=600)
-    chat.raise_for_status(); choices=chat.json().get("choices",[]); answer=choices[0].get("message",{}).get("content","") if choices else ""
-    if not answer: raise RuntimeError("Authenticated generation test returned empty output.")
+    chat=requests.post(base+"/v1/chat/completions",headers=headers,json={
+        "model":model,
+        "messages":[{"role":"user","content":"Reply exactly: Ollama connection working."}],
+        "think":False,
+        "reasoning_effort":"none",
+        "max_tokens":128,
+        "stream":False,
+    },timeout=600)
+    chat.raise_for_status()
+    choices=chat.json().get("choices",[])
+    message=choices[0].get("message",{}) if choices else {}
+    answer=message.get("content","")
+    if not answer:
+        raise RuntimeError(
+            "Authenticated generation returned no final content. "
+            "finish_reason="+str(choices[0].get("finish_reason") if choices else None)+
+            "; reasoning="+str(message.get("reasoning","") or message.get("reasoning_content",""))[:500]
+        )
     print("Authenticated test response:",str(answer)[:400]); print("OpenCode base URL:",base+"/v1")
     return {"model_id":model,"url":base,"unauthenticated_status":unauth.status_code,"authenticated_status":chat.status_code}
 
