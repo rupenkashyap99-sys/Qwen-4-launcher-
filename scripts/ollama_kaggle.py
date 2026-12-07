@@ -508,7 +508,7 @@ def _gateway_server(ollama_port=OLLAMA_PORT,gateway_port=GATEWAY_PORT):
 
     if (health is not None and health.ok and payload.get("status")=="ok"
             and payload.get("engine")=="ollama" and payload.get("model_ready")
-            and payload.get("dashboard_proxy") is True):
+            and payload.get("dashboard_proxy") is True and payload.get("dashboard_api_compat") is True):
         log(f"Reusing existing healthy Ollama gateway on 127.0.0.1:{gateway_port}.")
         return _GATEWAY_SERVER
 
@@ -581,7 +581,7 @@ def _gateway_server(ollama_port=OLLAMA_PORT,gateway_port=GATEWAY_PORT):
                         ps=requests.get(f"http://{OLLAMA_HOST}:{ollama_port}/api/ps",timeout=5)
                         running=ps.json().get("models",[]) if ps.ok else []
                         active=any(x.get("name") in (OLLAMA_SOURCE_MODEL,OLLAMA_SOURCE_MODEL+":latest") for x in running)
-                        self.send_json(200,{"status":"ok","model_ready":ready,"loaded":active,"engine":"ollama","dashboard_proxy":True})
+                        self.send_json(200,{"status":"ok","model_ready":ready,"loaded":active,"engine":"ollama","dashboard_proxy":True,"dashboard_api_compat":True})
                 except Exception as e: self.send_json(503,{"status":"unavailable","error":str(e)[:200]})
                 return
             if path=="/dashboard/login" and self.command=="POST":
@@ -668,7 +668,7 @@ def _gateway_server(ollama_port=OLLAMA_PORT,gateway_port=GATEWAY_PORT):
         try:
             health=requests.get(health_url,timeout=5)
             payload=health.json() if health.ok else {}
-            if health.ok and payload.get("status")=="ok" and payload.get("engine")=="ollama" and payload.get("model_ready"):
+            if (health.ok and payload.get("status")=="ok" and payload.get("engine")=="ollama" and payload.get("model_ready") and payload.get("dashboard_api_compat") is True):
                 log(f"Another launcher started a healthy gateway on port {gateway_port}; reusing it.")
                 return _GATEWAY_SERVER
         except Exception:
