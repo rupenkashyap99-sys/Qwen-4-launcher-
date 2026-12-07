@@ -2,7 +2,7 @@
 
 [![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/rupenkashyap99-sys/Qwen-4-launcher-/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb)
 
-**Notebook link:** [Open `Strata_Kaggle_Launcher.ipynb` from the `main` branch](https://github.com/rupenkashyap99-sys/Qwen-4-launcher-/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb)
+**Import notebook into Kaggle:** [Open in Kaggle](https://kaggle.com/kernels/welcome?src=https://github.com/rupenkashyap99-sys/Qwen-4-launcher-/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Kaggle%20GPU-20BEFF)
 ![Engine](https://img.shields.io/badge/engine-Ollama-111111)
