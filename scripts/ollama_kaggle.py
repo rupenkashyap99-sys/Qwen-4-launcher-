@@ -250,7 +250,7 @@ def restore_runtime_cache(owner,slug):
     ds=find_attached_dataset(owner,slug,"runtime-manifest.json")
     if not ds: log("No Ollama runtime cache attached; installing/validating runtime for this session."); return False
     meta=json.loads((ds/"runtime-manifest.json").read_text())
-    if meta.get("format")!=RUNTIME_CACHE_FORMAT: log("Runtime cache format mismatch; skipping."); return False
+    if meta.get("format") not in {RUNTIME_CACHE_FORMAT, "devzonex.ollama-runtime-cache.v1"}: log("Runtime cache format mismatch; skipping."); return False
     binary=ds/"cloudflared"
     if binary.is_file():
         CLOUDFLARED_BIN.parent.mkdir(parents=True, exist_ok=True)
@@ -301,7 +301,7 @@ def restore_model_cache(owner,slug,data_dir,workers=8,family=None,variant=None,r
     ds=find_attached_dataset(owner,slug,"ollama-cache-manifest.json")
     if not ds: log("Ollama model cache not attached; model will be pulled on first launch."); return False
     manifest=json.loads((ds/"ollama-cache-manifest.json").read_text())
-    if manifest.get("format")!=MODEL_CACHE_FORMAT: raise RuntimeError("Not a compatible Ollama model-store cache.")
+    if manifest.get("format") not in {MODEL_CACHE_FORMAT, "devzonex.ollama-model-cache.v1"}: raise RuntimeError("Not a compatible Ollama model-store cache.")
     if manifest.get("model")!=OLLAMA_SOURCE_MODEL: raise RuntimeError("Cache model tag does not match configured source model.")
     entries=manifest.get("files",[])
     if not entries: raise RuntimeError("Ollama model cache manifest is empty.")
