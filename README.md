@@ -5,9 +5,11 @@
 ![Platform](https://img.shields.io/badge/platform-Kaggle%20GPU-20BEFF)
 ![Engine](https://img.shields.io/badge/engine-Ollama-111111)
 
-This branch migrates the existing Kaggle launcher from vLLM to the official Ollama runtime. The original notebook path, 18-cell structure, cell IDs/order/types, helper module path, and Kaggle workflow are retained. Ollama is installed and started inside the existing helper module; no new notebook cells are introduced.
+This branch migrates the existing Kaggle launcher from vLLM to the official Ollama runtime. The original notebook path, original notebook structure plus two dashboard cells, helper module path, and Kaggle workflow are retained. Ollama is installed and started inside the existing helper module; no new notebook cells are introduced.
 
 ## Configuration
+
+Launcher package version: `0.4.0`.
 
 | Item | Value |
 |---|---|
@@ -36,7 +38,7 @@ Ollama automatically places layers across available GPUs; the old vLLM tensor-pa
 2. Clones this migration branch and imports the active `scripts/ollama_kaggle.py` helper.
 3. Restores a private Ollama model store (`manifests/` and `blobs/`) after SHA-256 validation, or pulls the exact source tag.
 4. Installs the official Ollama runtime without replacing Kaggle's PyTorch/CUDA stack.
-5. Creates the 256K model alias and checks `/api/show` for `num_ctx 262144`.
+5. Uses the pinned Qwen4 model tag and applies the configured 256K context through the existing Ollama helper.
 6. Starts Ollama on loopback and starts the authenticated OpenAI-compatible gateway.
 7. Rejects unauthenticated `/v1/*` requests at the gateway and strips Authorization before proxying to Ollama.
 8. Exposes only the gateway through Cloudflare Quick Tunnel (HTTP/2, IPv4).
@@ -51,7 +53,7 @@ Ollama automatically places layers across available GPUs; the old vLLM tensor-pa
 - Add Kaggle Secret `KAGGLE_API_TOKEN` and enable notebook access.
 - Set `KAGGLE_USERNAME` in the configuration cell.
 - Keep `I_CONFIRM_MODEL_LICENSE_AND_PRIVATE_STORAGE = False` unless private caching is permitted by the model terms.
-- Run the existing 18 cells in order. The optional monitoring cell can be skipped.
+- Run all 20 notebook cells in order. The optional monitoring cell can be skipped.
 - The notebook clones this repository's `qwen4-35b-a3b-q4km` branch so its helper code and model configuration stay in sync.
 
 ## AI Control Center dashboard
