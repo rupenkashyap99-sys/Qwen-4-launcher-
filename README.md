@@ -62,6 +62,16 @@ The browser dashboard now uses a dedicated React + Vite frontend with a Strata-i
 
 The UI is adapted for Ionex and the Ollama API; Strata's desktop-only React components are not imported directly because they depend on Strata's native host, runtime store and engine-specific telemetry contract. The visual structure and monitoring concepts are based on Strata's MIT-licensed project. The Ollama daemon, model cache, authenticated OpenCode gateway and engine configuration remain unchanged.
 
+### Feature coverage compared with Strata
+
+- **Monitor:** GPU load/VRAM/temperature/power, CPU/RAM/disk, disk read/write throughput, generation and prompt-processing speed history, context used for the latest request, running Ollama model instances, persistent recent-request history, and export/print.
+- **Models:** installed model family/parameter/quantization metadata, model pull progress, load/unload/delete, keep-alive selection, multiple running instances, live VRAM usage and model capability detection.
+- **Configuration:** context, temperature, top-p/top-k/min-p, repetition/presence/frequency penalties, seed, output limit, batch size, GPU layer count, CPU threads, validated JSON for supported Ollama options, plus read-only runtime information.
+- **Image reading:** image upload is enabled only when the selected model reports vision capability.
+- **Usage:** SQLite-backed session/message/token totals, active days, peak hour, favorite model, model-wise token totals, daily activity heatmap, all-time/30-day/7-day filters and recent request history.
+
+**Ollama runtime limitations (not presented as working controls):** Strata's per-GPU Main/Helper/Off assignment, model split and fit estimator, low-RAM profile, expert/KV-cache occupancy and cache-precision controls, Strata engine flags, MCP server lifecycle/tools execution, and exact active/queued request counters are not exposed by the standard Ollama API. Ionex reports the relevant limitations rather than pretending these settings are active. MTP is metadata-detected only; it is not enabled by this dashboard. Usage history is stored in the Kaggle runtime's local SQLite file and is lost if that runtime storage is deleted.
+
 Open the separate dashboard HTTPS URL printed by the notebook and enter the private API key. The dashboard URL is temporary and should be kept private. The Kaggle environment must provide Node.js and npm to build the frontend.
 
 ## Existing OpenCode gateway
