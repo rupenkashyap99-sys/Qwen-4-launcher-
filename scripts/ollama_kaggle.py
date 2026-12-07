@@ -253,8 +253,46 @@ def restore_runtime_cache(owner,slug):
     if meta.get("format")!=RUNTIME_CACHE_FORMAT: log("Runtime cache format mismatch; skipping."); return False
     binary=ds/"cloudflared"
     if binary.is_file():
-        CLOUDFLARED_BIN.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(binary,CLOUDFLARED_BIN); CLOUDFLARED_BIN.chmod(0o755)
-        log("Restored cloudflared binary.")
+        CLOUDFLARED_BIN.parent.mkdir(parents=True, exist_ok=True)
+        destination = CLOUDFLARED_BIN
+        destination_is_usable = False
+        if destination.is_file() and os.access(destination, os.X_OK):
+            try:
+                check = subprocess.run(
+                    [str(destination), "--version"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=15,
+                    check=True,
+                )
+                destination_is_usable = bool(check.stdout.strip())
+            except (OSError, subprocess.SubprocessError):
+                destination_is_usable = False
+
+        if destination_is_usable:
+            log("Existing cloudflared executable is usable; skipping cache overwrite.")
+        else:
+            # Never write directly over a running executable (Linux ETXTBSY).
+            # Validate a side-by-side copy, then atomically replace the path.
+            temporary = destination.with_name(
+                destination.name + f".restore-{os.getpid()}"
+            )
+            try:
+                shutil.copy2(binary, temporary)
+                temporary.chmod(0o755)
+                subprocess.run(
+                    [str(temporary), "--version"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=15,
+                    check=True,
+                )
+                os.replace(temporary, destination)
+                log("Restored cloudflared binary atomically.")
+            finally:
+                temporary.unlink(missing_ok=True)
     log("Runtime metadata restored. Ollama itself will be installed/validated per Kaggle session.")
     return True
 
@@ -529,6 +567,47 @@ def _gateway_server(ollama_port=OLLAMA_PORT,gateway_port=GATEWAY_PORT):
                 if not isinstance(key,str) or not secrets.compare_digest(key,_read_key()): self.send_json(401,{"error":"Invalid API key"}); return
                 token=secrets.token_urlsafe(32); _SESSIONS[token]=time.time()+_SESSION_TTL
                 self.send_json(200,{"token":token,"expires_in":_SESSION_TTL}); return
+            # Reuse the existing public gateway tunnel for the dashboard.
+            # Strip /dashboard before forwarding to the local FastAPI app on :8081.
+            if path=="/dashboard" or path.startswith("/dashboard/"):
+                dashboard_path=self.path[len("/dashboard"):] or "/"
+                if dashboard_path.startswith("?"): dashboard_path="/"+dashboard_path
+                length=int(self.headers.get("Content-Length","0") or 0)
+                if length>20*1024*1024:
+                    self.send_json(413,{"error":"Dashboard request too large"}); return
+                body=self.rfile.read(length) if length else None
+                headers={k:v for k,v in self.headers.items()
+                         if k.lower() not in ("host","content-length","connection","transfer-encoding")}
+                headers["X-Forwarded-Prefix"]="/dashboard"
+                upstream=None
+                try:
+                    upstream=requests.request(
+                        self.command,
+                        "http://127.0.0.1:8081"+dashboard_path,
+                        headers=headers,
+                        data=body,
+                        stream=True,
+                        timeout=(15,None),
+                        allow_redirects=False,
+                    )
+                    self.send_response(upstream.status_code)
+                    for k,v in upstream.headers.items():
+                        if k.lower() not in ("connection","content-length","transfer-encoding","keep-alive"):
+                            self.send_header(k,v)
+                    self.send_header("Connection","close")
+                    self.end_headers()
+                    if self.command!="HEAD":
+                        for chunk in upstream.iter_content(65536):
+                            if chunk:
+                                self.wfile.write(chunk)
+                                self.wfile.flush()
+                except Exception as e:
+                    try: self.send_json(502,{"error":{"message":"Dashboard upstream unavailable: "+str(e)[:200]}})
+                    except Exception: pass
+                finally:
+                    if upstream is not None:
+                        upstream.close()
+                return
             if not path.startswith("/v1/"): self.send_json(404,{"error":"Not found"}); return
             auth=self.headers.get("Authorization",""); supplied=auth[7:] if auth.startswith("Bearer ") else ""
             if not supplied or not secrets.compare_digest(supplied,_read_key()):

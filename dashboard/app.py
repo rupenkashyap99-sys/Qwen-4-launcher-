@@ -13,8 +13,8 @@ from typing import Any
 
 import psutil
 import requests
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -146,10 +146,27 @@ class ChatRequest(BaseModel):
 
 
 @app.get("/")
-def home():
+def home(request: Request):
     index = WEB_DIST / "index.html"
     if not index.is_file():
         raise HTTPException(status_code=503, detail="Dashboard frontend is not built. Run npm run build in dashboard/web.")
+    if request.headers.get("x-forwarded-prefix") == "/dashboard":
+        html = index.read_text(encoding="utf-8")
+        html = html.replace('src="/assets/', 'src="/dashboard/assets/')
+        html = html.replace('href="/assets/', 'href="/dashboard/assets/')
+        prefix_script = """<script>
+        (() => {
+          const originalFetch = window.fetch.bind(window);
+          window.fetch = (input, init) => {
+            if (typeof input === "string" && input.startsWith("/api/")) {
+              input = "/dashboard" + input;
+            }
+            return originalFetch(input, init);
+          };
+        })();
+        </script>"""
+        html = html.replace("</head>", prefix_script + "</head>")
+        return HTMLResponse(html)
     return FileResponse(index)
 
 
