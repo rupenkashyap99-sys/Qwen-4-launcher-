@@ -198,6 +198,7 @@ function App() {
   const currentModel = models.find(m => m.name === selected);
   const diskRate = samples.length > 1 ? (() => { const a = samples[samples.length-2], b = samples[samples.length-1], seconds = Math.max(.001,(b.at-a.at)/1000); return { read: a.read == null || b.read == null ? null : Math.max(0,(b.read-a.read)/seconds/1024**2), write: a.write == null || b.write == null ? null : Math.max(0,(b.write-a.write)/seconds/1024**2) }; })() : {read:null,write:null};
   const nav = ["Monitor", "Models", "Configuration", "AI Chat", "Usage"];
+  const pageDescriptions = { Monitor: "Live hardware telemetry and inference performance", Models: "Manage models installed in your Ollama runtime", Configuration: "Tune inference behaviour and inspect runtime capabilities", "AI Chat": "Chat directly with your selected Ollama model", Usage: "Review token consumption and request history" };
   const updateSetting = (key, value) => setSettings(old => ({ ...old, [key]: Number(value) }));
   useEffect(() => setConfigText(JSON.stringify(settings, null, 2)), [settings]);
   const applyJsonSettings = () => { try { const parsed = JSON.parse(configText); const allowed = Object.keys(initialSettings); if (!parsed || Array.isArray(parsed) || typeof parsed !== "object" || Object.keys(parsed).some(k => !allowed.includes(k))) throw new Error("Only supported Ollama inference options are allowed."); setSettings({ ...initialSettings, ...parsed }); setSettingsNote("Validated settings applied to subsequent chat requests."); } catch (e) { setSettingsNote("Invalid settings JSON: " + e.message); } };
@@ -212,7 +213,7 @@ function App() {
       <div className="sidebar-bottom"><span className="live-dot" /> Ollama runtime <small>{status?.ollama?.ok ? "Connected" : "Offline"}</small><button onClick={lock}>Lock dashboard</button></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div><span className="eyebrow">IONEX / {page.toUpperCase()}</span><h1>{page}</h1></div><div className="top-actions"><span className="status-pill"><i />{live}</span><button className="icon-button" onClick={() => { refresh(); refreshModels(); refreshRuntime(); refreshUsage(); }}>↻</button></div></header>
+      <header className="topbar"><div className="topbar-copy"><span className="eyebrow">IONEX WORKSPACE / {page.toUpperCase()}</span><h1>{page}</h1><p>{pageDescriptions[page]}</p></div><div className="top-actions">{selected && <span className="topbar-model" title={selected}>MODEL · {selected}</span>}<span className="status-pill"><i />{live}</span><button className="icon-button" aria-label="Refresh dashboard data" title="Refresh" onClick={() => { refresh(); refreshModels(); refreshRuntime(); refreshUsage(); }}>↻</button></div></header>
       {error && <div className="notice error">{error}<button onClick={() => setError("")}>Dismiss</button></div>}
       {page === "Monitor" && <div className="content">
         <div className="metric-grid">
