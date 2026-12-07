@@ -592,8 +592,14 @@ def _gateway_server(ollama_port=OLLAMA_PORT,gateway_port=GATEWAY_PORT):
                 self.send_json(200,{"token":token,"expires_in":_SESSION_TTL}); return
             # Reuse the existing public gateway tunnel for the dashboard.
             # Strip /dashboard before forwarding to the local FastAPI app on :8081.
-            if path=="/dashboard" or path.startswith("/dashboard/"):
-                dashboard_path=self.path[len("/dashboard"):] or "/"
+            if (path=="/dashboard" or path.startswith("/dashboard/")
+                    or path.startswith("/api/")):
+                # Support both the canonical /dashboard/api/... path and
+                # older cached frontends that call /api/... directly.
+                if path=="/dashboard" or path.startswith("/dashboard/"):
+                    dashboard_path=self.path[len("/dashboard"):] or "/"
+                else:
+                    dashboard_path=self.path
                 if dashboard_path.startswith("?"): dashboard_path="/"+dashboard_path
                 length=int(self.headers.get("Content-Length","0") or 0)
                 if length>20*1024*1024:
