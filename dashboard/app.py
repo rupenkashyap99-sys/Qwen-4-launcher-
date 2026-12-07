@@ -72,7 +72,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:9px;bord
 <script>
 let token=sessionStorage.getItem("cc-key")||"", selectedModel="", settings={num_ctx:262144,temperature:.7,top_p:.8,top_k:20}, history=[];
 const $=id=>document.getElementById(id);
-async function api(path,opts={}){opts.headers={...(opts.headers||{}),Authorization:"Bearer "+token};let r=await fetch(path,opts);if(r.status===401)logout();if(!r.ok)throw new Error((await r.text()).slice(0,300));return r}
+const API_PREFIX=window.location.pathname.startsWith("/dashboard")?"/dashboard":"";async function api(path,opts={}){opts.headers={...(opts.headers||{}),Authorization:"Bearer "+token};let r=await fetch(API_PREFIX+path,opts);if(r.status===401)logout();if(!r.ok)throw new Error((await r.text()).slice(0,300));return r}
 function login(){token=$("key").value.trim();api("/api/status").then(()=>{sessionStorage.setItem("cc-key",token);$("login").classList.add("hidden");$("main").classList.remove("hidden");init()}).catch(e=>$("loginerr").textContent="Authentication failed: "+e.message)}
 function logout(){token="";sessionStorage.removeItem("cc-key");$("main").classList.add("hidden");$("login").classList.remove("hidden")}
 function pct(v){return Math.max(0,Math.min(100,Number(v)||0))}
