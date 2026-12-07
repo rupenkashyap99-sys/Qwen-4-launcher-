@@ -507,23 +507,46 @@ def _gateway_server(ollama_port=OLLAMA_PORT,gateway_port=GATEWAY_PORT):
         payload={}
 
     if (health is not None and health.ok and payload.get("status")=="ok"
-            and payload.get("engine")=="ollama" and payload.get("model_ready")):
+            and payload.get("engine")=="ollama" and payload.get("model_ready")
+            and payload.get("dashboard_proxy") is True):
         log(f"Reusing existing healthy Ollama gateway on 127.0.0.1:{gateway_port}.")
         return _GATEWAY_SERVER
 
-    # We can safely restart only a server object created by this loaded helper.
-    if _GATEWAY_SERVER is not None:
+    # After importlib.reload(), the module global is reset but the old
+    # serve_forever thread can still own this port. Recover only a server
+    # created by this helper (named thread + bound serve_forever target +
+    # exact loopback address/port); never stop an unrelated listener.
+    owned_server = _GATEWAY_SERVER
+    owned_thread = None
+    if owned_server is None:
+        for candidate in threading.enumerate():
+            if candidate.name != "ollama-auth-gateway" or not candidate.is_alive():
+                continue
+            target = getattr(candidate, "_target", None)
+            candidate_server = getattr(target, "__self__", None)
+            if (isinstance(candidate_server, ThreadingHTTPServer)
+                    and candidate_server.server_address[0] == "127.0.0.1"
+                    and int(candidate_server.server_address[1]) == int(gateway_port)):
+                owned_server = candidate_server
+                owned_thread = candidate
+                break
+
+    if owned_server is not None:
+        log(f"Refreshing stale helper-owned gateway on port {gateway_port}.")
         try:
-            _GATEWAY_SERVER.shutdown()
-        except Exception:
-            pass
-        try:
-            _GATEWAY_SERVER.server_close()
-        except Exception:
-            pass
+            owned_server.shutdown()
+        finally:
+            owned_server.server_close()
+        if owned_thread is not None:
+            owned_thread.join(timeout=5)
+            if owned_thread.is_alive():
+                raise RuntimeError(
+                    f"Old helper-owned gateway thread on port {gateway_port} did not stop; "
+                    "refusing to start a competing listener."
+                )
         _GATEWAY_SERVER=None
 
-    # A listener we do not own must never be killed automatically.
+    # A listener we cannot prove is owned by this helper must never be killed.
     probe=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
     try:
         occupied=probe.connect_ex(("127.0.0.1",int(gateway_port)))==0
@@ -558,7 +581,7 @@ def _gateway_server(ollama_port=OLLAMA_PORT,gateway_port=GATEWAY_PORT):
                         ps=requests.get(f"http://{OLLAMA_HOST}:{ollama_port}/api/ps",timeout=5)
                         running=ps.json().get("models",[]) if ps.ok else []
                         active=any(x.get("name") in (OLLAMA_SOURCE_MODEL,OLLAMA_SOURCE_MODEL+":latest") for x in running)
-                        self.send_json(200,{"status":"ok","model_ready":ready,"loaded":active,"engine":"ollama"})
+                        self.send_json(200,{"status":"ok","model_ready":ready,"loaded":active,"engine":"ollama","dashboard_proxy":True})
                 except Exception as e: self.send_json(503,{"status":"unavailable","error":str(e)[:200]})
                 return
             if path=="/dashboard/login" and self.command=="POST":
