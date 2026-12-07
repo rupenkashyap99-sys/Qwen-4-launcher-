@@ -682,17 +682,26 @@ def _gateway_server(ollama_port=OLLAMA_PORT,gateway_port=GATEWAY_PORT):
     log(f"Started authenticated Ollama gateway on 127.0.0.1:{gateway_port}.")
     return server
 
-def launch_ollama(family,variant,context,vision,gpu_list,data_dir,gateway_port=GATEWAY_PORT):
+def launch_ollama(family,variant,context,vision,gpu_list,data_dir,gateway_port=GATEWAY_PORT,
+                  cache_owner=None,cache_slug=None,restore_mode="copy",workers=8):
     global _GATEWAY_SERVER
     import requests
     configure_ollama_gpus(gpu_list)
     start_ollama_server(data_dir)
     wait_ollama_health()
+    log("Ollama daemon is healthy; restoring the native model cache now.")
+    cache_restored=False
+    if cache_owner and cache_slug:
+        cache_restored=restore_model_cache(
+            cache_owner,cache_slug,data_dir,workers=workers,
+            family=family,variant=variant,restore_mode=restore_mode,
+        )
+    log("Model cache restored: "+str(cache_restored))
     tags=requests.get(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/tags",timeout=20).json().get("models",[])
     installed=[x.get("name","") for x in tags]
     if not any(x==OLLAMA_SOURCE_MODEL or x.startswith(OLLAMA_SOURCE_MODEL+":") for x in installed):
         pull_ollama_model(OLLAMA_SOURCE_MODEL,data_dir)
-    else: log("Pinned Qwen source model already exists in the Ollama model store.")
+    else: log("Pinned Qwen source model is available; skipping model pull.")
     log(f"Using source model tag directly with Ollama daemon context length {OLLAMA_CONTEXT}.")
     ensure_api_key()
     _GATEWAY_SERVER=_gateway_server(OLLAMA_PORT,gateway_port)
