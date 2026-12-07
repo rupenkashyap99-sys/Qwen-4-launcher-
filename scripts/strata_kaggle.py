@@ -18,8 +18,8 @@ OLLAMA_SOURCE_MODEL = "qwen3.6:35b-a3b-coding"
 OLLAMA_MODEL_ALIAS = "qwen3.6-35b-coding-64k"
 OLLAMA_CONTEXT = 65536
 OLLAMA_QUANTIZATION = "Q4_K_M"
-MODEL_CACHE_FORMAT = "devzonex.ollama-model-cache.v1"
-RUNTIME_CACHE_FORMAT = "devzonex.ollama-runtime-cache.v1"
+MODEL_CACHE_FORMAT = "ionex.ollama-model-cache.v1"
+RUNTIME_CACHE_FORMAT = "ionex.ollama-runtime-cache.v1"
 API_KEY_FILE = Path("/tmp/ollama_api_key")
 _OLLAMA_PROCESS = None
 _GATEWAY_SERVER = None
@@ -30,7 +30,7 @@ _SESSIONS: dict[str, float] = {}
 _SESSION_TTL = 12 * 60 * 60
 
 def log(message: str) -> None:
-    print("[DevZoneX Ollama] " + redact(str(message)), flush=True)
+    print("[Ionex Ollama] " + redact(str(message)), flush=True)
 
 def redact(text: str) -> str:
     text = re.sub(r"(?i)(authorization\\s*:\\s*bearer\\s+)\\S+", r"\\1<redacted>", text)
@@ -56,7 +56,7 @@ def kaggle_env(username: str, secret_name="KAGGLE_API_TOKEN"):
     except Exception as exc:
         raise RuntimeError(f"Kaggle Secret {secret_name} unavailable. Add it in Add-ons > Secrets; do not paste it into code.") from exc
     if not token: raise RuntimeError("Kaggle API token secret is empty.")
-    home = Path("/tmp/devzonex-kaggle-home"); config = home / ".kaggle"
+    home = Path("/tmp/ionex-kaggle-home"); config = home / ".kaggle"
     config.mkdir(parents=True, exist_ok=True)
     token_path = config / "access_token"; token_path.write_text(token + "\\n"); token_path.chmod(0o600)
     env = os.environ.copy()
@@ -252,7 +252,7 @@ def restore_model_cache(owner,slug,data_dir,workers=8,family=None,variant=None,r
             now=time.monotonic()
             if now-state["last"]>1.5 or state["done"]>=total:
                 elapsed=max(now-start,.001); pct=min(100,state["done"]*100/max(total,1))
-                print(f"\\r[DevZoneX Ollama] Restore {state['done']/1024**3:.2f}/{total/1024**3:.2f} GiB ({pct:.1f}%) | {state['complete']}/{len(validated)} files | {state['copied']/1024**2/elapsed:.1f} MiB/s",end="",flush=True); state["last"]=now
+                print(f"\\r[Ionex Ollama] Restore {state['done']/1024**3:.2f}/{total/1024**3:.2f} GiB ({pct:.1f}%) | {state['complete']}/{len(validated)} files | {state['copied']/1024**2/elapsed:.1f} MiB/s",end="",flush=True); state["last"]=now
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             futures=[pool.submit(_copy_verified,s,d,progress) for s,d,_,_ in validated]
@@ -551,7 +551,7 @@ def upload_model_cache(data_dir,username,slug,family,variant,env,license_confirm
         entries.append({"dataset_name":name,"relative_path":rel,"size":p.stat().st_size,"sha256":_sha256(p)})
     manifest={"format":MODEL_CACHE_FORMAT,"model":OLLAMA_SOURCE_MODEL,"files":entries,"total_bytes":sum(x["size"] for x in entries)}
     (stage/"ollama-cache-manifest.json").write_text(json.dumps(manifest,indent=2)+"\\n")
-    _write_dataset_metadata(stage,username,slug,"DevZoneX Ollama Model Cache","Private native Ollama manifests and blobs.")
+    _write_dataset_metadata(stage,username,slug,"Ionex Ollama Model Cache","Private native Ollama manifests and blobs.")
     attached=find_attached_dataset(username,slug,"ollama-cache-manifest.json")
     if attached and not force:
         try:
@@ -573,7 +573,7 @@ def upload_runtime_cache(username,slug,env,force=False):
           "note":"Ollama is installed per Kaggle session; only portable metadata and cloudflared are cached."}
     (stage/"runtime-manifest.json").write_text(json.dumps(meta,indent=2)+"\\n")
     if Path(cloud).is_file(): shutil.copy2(cloud,stage/"cloudflared"); (stage/"cloudflared").chmod(0o755)
-    _write_dataset_metadata(stage,username,slug,"DevZoneX Ollama Runtime Cache","Portable Ollama runtime metadata and cloudflared binary.")
+    _write_dataset_metadata(stage,username,slug,"Ionex Ollama Runtime Cache","Portable Ollama runtime metadata and cloudflared binary.")
     attached=find_attached_dataset(username,slug,"runtime-manifest.json")
     if attached and not force:
         try:
@@ -583,7 +583,7 @@ def upload_runtime_cache(username,slug,env,force=False):
     return True
 
 def opencode_config_snippet(public_url,model_id=OLLAMA_MODEL_ALIAS):
-    provider={"name":"DevZoneX Ollama","package":"@opencode/ai/providers/openai-compatible",
+    provider={"name":"Ionex Ollama","package":"@opencode/ai/providers/openai-compatible",
         "settings":{"baseURL":public_url.rstrip("/")+"/v1","apiKey":"{env:OLLAMA_API_KEY}","timeout":600000},
         "models":{model_id:{"name":"Qwen3.6 35B-A3B Coding (Ollama 64K)","modelID":model_id,
             "capabilities":{"tools":True,"input":["text"],"output":["text"]},

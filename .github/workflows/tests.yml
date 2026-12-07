@@ -1,10 +1,10 @@
-name: Python tests
+name: Python and dashboard tests
 
 on:
   push:
-    branches: [main, ollama-qwen35b-64k-migration]
+    branches: [main, ollama-qwen35b-64k-migration, ionex-strata-dashboard]
   pull_request:
-    branches: [main, ollama-qwen35b-64k-migration]
+    branches: [main, ollama-qwen35b-64k-migration, ionex-strata-dashboard]
   workflow_dispatch:
 
 jobs:
@@ -15,11 +15,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install test runner
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install Python test dependencies
         run: python -m pip install --upgrade pip pytest requests packaging
       - name: Validate Python syntax
-        run: python -m compileall -q scripts tests
-      - name: Validate notebook JSON and preserved cell count
-        run: python -c "import json; p='notebooks/Strata_Kaggle_Launcher.ipynb'; n=json.load(open(p, encoding='utf-8')); assert len(n['cells']) == 22, f'Expected 22 cells, found {len(n[\"cells\"])}'"
-      - name: Run tests
+        run: python -m compileall -q scripts tests dashboard
+      - name: Validate notebook JSON and cell count
+        run: python -c "import json; p='notebooks/Strata_Kaggle_Launcher.ipynb'; n=json.load(open(p, encoding='utf-8')); assert len(n['cells']) == 20, f'Expected 20 cells, found {len(n["cells"])}'"
+      - name: Build Ionex dashboard frontend
+        run: |
+          npm install --prefix dashboard/web --no-audit --no-fund
+          npm run build --prefix dashboard/web
+      - name: Run Python tests
         run: python -m pytest -q

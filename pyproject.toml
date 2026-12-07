@@ -1,11 +1,14 @@
 [project]
 name = "ollama-qwen-kaggle-launcher"
-version = "0.3.0"
-description = "Structure-preserving Kaggle launcher for Qwen3.6 with Ollama, private model-store caches and authenticated OpenAI-compatible access"
+version = "0.4.0"
+description = "Structure-preserving Kaggle launcher for Qwen4 Q4_K_M with Ollama, private model-store caches and authenticated OpenAI-compatible access"
 requires-python = ">=3.10"
 dependencies = [
   "requests>=2.31.0",
   "kaggle>=2.2.5",
+  "fastapi>=0.115.0",
+  "uvicorn[standard]>=0.30.0",
+  "psutil>=6.0.0",
 ]
 
 [tool.pytest.ini_options]
