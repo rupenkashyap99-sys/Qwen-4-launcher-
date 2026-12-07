@@ -53,14 +53,16 @@ Ollama automatically places layers across available GPUs; the old vLLM tensor-pa
 - Add Kaggle Secret `KAGGLE_API_TOKEN` and enable notebook access.
 - Set `KAGGLE_USERNAME` in the configuration cell.
 - Keep `I_CONFIRM_MODEL_LICENSE_AND_PRIVATE_STORAGE = False` unless private caching is permitted by the model terms.
-- Run all 20 notebook cells in order. The optional monitoring cell can be skipped.
+- Run all 20 notebook cells in order. The dashboard build cell requires Node.js and npm. The optional monitoring cell can be skipped.
 - The notebook clones this repository's `qwen4-35b-a3b-q4km` branch so its helper code and model configuration stay in sync.
 
-## AI Control Center dashboard
+## Ionex Control Center dashboard
 
-The notebook starts a separate FastAPI dashboard on loopback port 8081 and exposes it through its own Cloudflare Quick Tunnel. The dashboard does not replace the official Ollama daemon or the existing authenticated OpenCode gateway. It provides dual-GPU VRAM/utilization/temperature, CPU/RAM/disk telemetry, installed-model list, pull/delete/load/unload controls, inference settings for context/temperature/top-p/top-k, and streaming chat with measured tokens/s and prompt/output token counts. Dashboard API routes require the existing private Ollama API key; model deletion asks for browser confirmation. MTP is reported only when matching model metadata is detected. GPU placement and KV-cache tuning remain controlled by the existing Ollama runtime and are not exposed as unsupported toggles.
+The browser dashboard now uses a dedicated React + Vite frontend with a Strata-inspired information architecture: Monitor, Models, Configuration, AI Chat and Usage. The old embedded HTML page has been removed. The frontend is built in the Kaggle notebook, then served by the existing FastAPI dashboard API on loopback port 8081 through its own Cloudflare Quick Tunnel.
 
-Open the separate dashboard HTTPS URL printed by the new notebook cell. Enter the private API key in the browser to unlock it. The dashboard URL is temporary and should be kept private.
+The UI is adapted for Ionex and the Ollama API; Strata's desktop-only React components are not imported directly because they depend on Strata's native host, runtime store and engine-specific telemetry contract. The visual structure and monitoring concepts are based on Strata's MIT-licensed project. The Ollama daemon, model cache, authenticated OpenCode gateway and engine configuration remain unchanged.
+
+Open the separate dashboard HTTPS URL printed by the notebook and enter the private API key. The dashboard URL is temporary and should be kept private. The Kaggle environment must provide Node.js and npm to build the frontend.
 
 ## Existing OpenCode gateway
 
@@ -100,6 +102,10 @@ python -m pytest -q
 ```
 
 Automated tests validate source structure and local logic; they do not replace a live Kaggle dual-T4 integration test. The actual model pull, 256K inference, runner placement, Cloudflare reachability and OpenCode desktop connection remain runtime checks.
+
+## Dashboard source and attribution
+
+The dashboard layout is informed by the Strata project, especially `NativeMonitor.tsx`, `NativeModels.tsx`, `NativeSettings.tsx` and `UsageDashboard.tsx` in [Niko1221/Strata](https://github.com/Niko1221/Strata). Strata is MIT-licensed. Ionex uses an adapted React frontend rather than directly importing components that require Strata's desktop-native host.
 
 ## References
 
