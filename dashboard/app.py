@@ -25,7 +25,11 @@ USAGE_DB = Path("/kaggle/working/ionex_usage.sqlite3") if Path("/kaggle/working"
 JOBS: dict[str, dict[str, Any]] = {}
 WEB_DIST = Path(__file__).parent / "web" / "dist"
 app = FastAPI(title="Ionex AI Control Center", docs_url=None, redoc_url=None)
-app.mount("/assets", StaticFiles(directory=WEB_DIST / "assets"), name="dashboard-assets")
+ASSETS_DIR = WEB_DIST / "assets"
+# Do not let a missing Vite build directory crash FastAPI during import.
+# The homepage returns a clear 503 until the frontend build is available.
+if ASSETS_DIR.is_dir():
+    app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="dashboard-assets")
 
 
 def _secret() -> str:
@@ -148,8 +152,11 @@ class ChatRequest(BaseModel):
 @app.get("/")
 def home(request: Request):
     index = WEB_DIST / "index.html"
-    if not index.is_file():
-        raise HTTPException(status_code=503, detail="Dashboard frontend is not built. Run npm run build in dashboard/web.")
+    if not index.is_file() or not ASSETS_DIR.is_dir():
+        raise HTTPException(
+            status_code=503,
+            detail="Dashboard frontend build is incomplete. Run npm run build in dashboard/web and verify dist/index.html plus dist/assets/.",
+        )
     if request.headers.get("x-forwarded-prefix") == "/dashboard":
         html = index.read_text(encoding="utf-8")
         html = html.replace('src="/assets/', 'src="/dashboard/assets/')
