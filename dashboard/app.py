@@ -22,10 +22,9 @@ OLLAMA = os.environ.get("DASHBOARD_OLLAMA_URL", "http://127.0.0.1:11434").rstrip
 API_KEY_FILE = Path("/tmp/ollama_api_key")
 DEFAULT_MODEL = os.environ.get("DASHBOARD_MODEL", "qwen4:35b-a3b-q4_K_M")
 JOBS: dict[str, dict[str, Any]] = {}
+WEB_DIST = Path(__file__).parent / "web" / "dist"
 app = FastAPI(title="Ionex AI Control Center", docs_url=None, redoc_url=None)
 app.mount("/assets", StaticFiles(directory=WEB_DIST / "assets"), name="dashboard-assets")
-
-WEB_DIST = Path(__file__).parent / "web" / "dist"
 
 def _secret() -> str:
     value = os.environ.get("OLLAMA_API_KEY", "").strip()

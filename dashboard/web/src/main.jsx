@@ -27,6 +27,8 @@ function App() {
   const [live, setLive] = useState("Connecting");
   const [samples, setSamples] = useState([]);
   const [lastRate, setLastRate] = useState(null);
+  const [lastPromptRate, setLastPromptRate] = useState(null);
+  const [lastContext, setLastContext] = useState(null);
   const [usage, setUsage] = useState({ sessions: 1, messages: 0, promptTokens: 0, outputTokens: 0, activeDays: 1 });
   const [error, setError] = useState("");
 
@@ -160,6 +162,9 @@ function App() {
       const seconds = Math.max(0.001, (performance.now() - started) / 1000);
       const tps = final.eval_count && final.eval_duration ? final.eval_count / (final.eval_duration / 1e9) : null;
       const promptTokens = Number(final.prompt_eval_count || 0);
+      const promptRate = final.prompt_eval_count && final.prompt_eval_duration ? final.prompt_eval_count / (final.prompt_eval_duration / 1e9) : null;
+      setLastPromptRate(promptRate);
+      setLastContext({ used: promptTokens, max: Number(settings.num_ctx || 262144) });
       const outputTokens = Number(final.eval_count || 0);
       setLastRate(tps);
       setUsage(old => ({ ...old, messages: old.messages + 1, promptTokens: old.promptTokens + promptTokens, outputTokens: old.outputTokens + outputTokens }));
@@ -194,6 +199,8 @@ function App() {
           <Metric label="GPU LOAD" value={avgGpu == null ? "—" : fmt(avgGpu, 0) + "%"} note={(status?.gpus || []).length + " visible devices"} />
           <Metric label="VRAM IN USE" value={fmt(gpuUsed / 1024, 1) + " / " + fmt(gpuTotal / 1024, 1) + " GB"} note="Combined device memory" />
           <Metric label="GENERATION SPEED" value={lastRate == null ? "—" : fmt(lastRate) + " tok/s"} note="Most recent completed response" />
+          <Metric label="PROMPT PROCESSING" value={lastPromptRate == null ? "—" : fmt(lastPromptRate) + " tok/s"} note="Most recent prompt evaluation" />
+          <Metric label="CONTEXT USED" value={lastContext ? fmt(lastContext.used / lastContext.max * 100) + "%" : "—"} note={lastContext ? fmt(lastContext.used,0) + " / " + fmt(lastContext.max,0) + " tokens" : "No chat request yet"} />
           <Metric label="ACTIVE MODEL" value={currentModel?.name || status?.ollama?.model || "No model"} note={currentModel ? fmt(currentModel.size_gb) + " GB on disk" : "Ollama runtime"} />
         </div>
         <div className="section-heading"><div><h2>Hardware & performance</h2><p>Live readings from the Kaggle host and Ollama.</p></div><span className="tag">REFRESH · 4 SEC</span></div>
@@ -220,7 +227,7 @@ function App() {
       </div>}
       {page === "AI Chat" && <div className="content"><section className="card chat-card"><div className="card-head"><div><h3>Ionex AI Chat</h3><p>{selected || "Select an installed model in Models"}</p></div><span className="tag">{sending ? "GENERATING" : "READY"}</span></div><div className="chat-messages">{messages.length ? messages.map((m,i) => <div key={i} className={"chat-message " + m.role}><span>{m.role === "user" ? "YOU" : "QWEN"}</span><p>{m.content || (sending ? "Generating…" : "")}</p></div>) : <div className="empty-state"><div className="model-glyph">AI</div><h3>Start a conversation</h3><p>Your prompts are sent to the selected local Ollama model.</p></div>}</div><form className="chat-compose" onSubmit={e => { e.preventDefault(); send(); }}><textarea value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="Message your model…" rows="2" disabled={sending || !selected} /><button className="primary" disabled={sending || !selected || !prompt.trim()}>Send ↗</button></form><div className="chat-stats"><span>{lastRate == null ? "Tokens/sec —" : fmt(lastRate) + " tokens/sec"}</span><span>Prompt + output tokens: {fmt(usage.promptTokens + usage.outputTokens,0)}</span><button onClick={() => setMessages([])}>Clear chat</button></div></section></div>}
       {page === "Usage" && <div className="content">
-        <div className="metric-grid"><Metric label="CHAT MESSAGES" value={fmt(usage.messages,0)} note="This browser session" /><Metric label="PROMPT TOKENS" value={fmt(usage.promptTokens,0)} note="Reported by Ollama" /><Metric label="OUTPUT TOKENS" value={fmt(usage.outputTokens,0)} note="Reported by Ollama" /><Metric label="ACTIVE MODELS" value={fmt(models.length,0)} note="Installed model variants" /></div>
+        <div className="metric-grid"><Metric label="CHAT MESSAGES" value={fmt(usage.messages,0)} note="This browser session" /><Metric label="PROMPT TOKENS" value={fmt(usage.promptTokens,0)} note="Reported by Ollama" /><Metric label="OUTPUT TOKENS" value={fmt(usage.outputTokens,0)} note="Reported by Ollama" /><Metric label="INSTALLED MODELS" value={fmt(models.length,0)} note="Available in Ollama store" /></div>
         <div className="two-col"><section className="card"><h3>Model usage</h3><div className="model-list">{models.map(m => <div className="model-row static" key={m.name}><span className="model-glyph">AI</span><span><strong>{m.name}</strong><small>{fmt(m.size_gb)} GB</small></span></div>)}</div></section><section className="card"><h3>Token activity</h3><Spark samples={samples} /><p className="tiny">Usage figures are collected during this browser session; no historical usage is claimed before collection begins.</p></section></div>
       </div>}
       <footer className="footer">IONEX CONTROL CENTER <span>Ollama · Kaggle · Strata-inspired interface</span></footer>
