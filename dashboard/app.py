@@ -47,18 +47,19 @@ def _ollama(method: str, path: str, **kwargs):
         raise HTTPException(status_code=502, detail="Ollama request failed: " + str(exc)) from exc
 
 def _gpu_stats():
-    command = ["nvidia-smi", "--query-gpu=index,name,memory.total,memory.used,utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits"]
+    command = ["nvidia-smi", "--query-gpu=index,name,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw", "--format=csv,noheader,nounits"]
     try:
         output = subprocess.run(command, capture_output=True, text=True, timeout=8, check=True).stdout
         rows = []
         for line in output.splitlines():
             p = [x.strip() for x in line.split(",")]
-            if len(p) < 6:
+            if len(p) < 7:
                 continue
             total, used = int(float(p[2])), int(float(p[3]))
             rows.append({"index": int(p[0]), "name": p[1], "memory_total": total, "memory_used": used,
                          "memory_percent": round(used * 100 / max(total, 1), 1),
-                         "utilization": int(float(p[4])), "temperature": int(float(p[5]))})
+                         "utilization": int(float(p[4])), "temperature": int(float(p[5])),
+                         "power_w": round(float(p[6]), 1) if p[6] not in ("N/A", "[Not Supported]") else None})
         return rows
     except Exception:
         return []
