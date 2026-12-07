@@ -49,7 +49,7 @@ function App() {
   }, [token]);
 
   const refreshRuntime = useCallback(async () => { const data = await (await api("/api/runtime")).json(); setRuntime(data); }, [api]);
-  const refreshUsage = useCallback(async (period = usagePeriod) => { const data = await (await api("/api/usage?period=" + period + "&session_id=" + encodeURIComponent(sessionId))).json(); setUsageReport(data); }, [api, usagePeriod, sessionId]);
+  const refreshUsage = useCallback(async (period = usagePeriod) => { const data = await (await api("/api/usage?period=" + period)).json(); setUsageReport(data); }, [api, usagePeriod, sessionId]);
   const refreshModels = useCallback(async () => {
     const data = await (await api("/api/models")).json();
     setModels(data.models || []);
@@ -61,12 +61,12 @@ function App() {
       const data = await (await api("/api/status")).json();
       setStatus(data);
       setLive("Live · " + new Date().toLocaleTimeString());
-      setSamples(old => [...old, { at: Date.now(), gpu: (data.gpus || []).map(g => g.utilization), ram: data.memory?.percent, read: data.disk?.read_bytes, write: data.disk?.write_bytes }].slice(-90));
+      setSamples(old => [...old, { at: Date.now(), gpu: (data.gpus || []).map(g => g.utilization), ram: data.memory?.percent, read: data.disk?.read_bytes, write: data.disk?.write_bytes, generation: lastRate, prompt: lastPromptRate }].slice(-90));
     } catch (e) {
       setLive("Disconnected");
       setError(e.message);
     }
-  }, [api]);
+  }, [api, lastRate, lastPromptRate]);
 
   const unlock = async value => {
     const candidate = value.trim();
@@ -184,6 +184,7 @@ function App() {
       setLastRate(tps);
       setUsage(old => ({ ...old, messages: old.messages + 1, promptTokens: old.promptTokens + promptTokens, outputTokens: old.outputTokens + outputTokens }));
       setRequests(old => [{ time: Date.now(), model: selected, promptTokens, outputTokens, tps, promptTps: promptRate, duration: seconds }, ...old].slice(0, 50));
+      setSamples(old => [...old, { at: Date.now(), gpu: status?.gpus?.map(g => g.utilization) || [], generation: tps, prompt: promptRate, read: status?.disk?.read_bytes, write: status?.disk?.write_bytes }].slice(-90));
       refreshUsage(usagePeriod).catch(() => {});
     } catch (e) {
       answer = "Request failed: " + e.message;
@@ -223,7 +224,8 @@ function App() {
         </div>
         <div className="section-heading"><div><h2>Hardware & performance</h2><p>Live readings from the Kaggle host and Ollama.</p></div><span className="tag">REFRESH · 4 SEC</span><button onClick={() => window.print()}>Export / print</button></div>
         <div className="gpu-grid">{(status?.gpus || []).map(g => <section className="card gpu-card" key={g.index}><div className="card-head"><div><span className="eyebrow">DEVICE {g.index}</span><h3>{g.name}</h3></div><span className="tag">GPU {g.index + 1}</span></div><div className="gpu-primary"><strong>{fmt(g.utilization, 0)}%</strong><span>GPU utilization</span></div><Meter label="VRAM" value={g.memory_used} max={g.memory_total} suffix="MiB" /><div className="gpu-foot"><span>{fmt(g.temperature, 0)} °C <small>Temperature</small></span><span>{fmt(g.power_w)} W <small>Power draw</small></span><span>{fmt(g.memory_used, 0)} / {fmt(g.memory_total, 0)} <small>MiB VRAM</small></span></div></section>)}</div>
-        <div className="two-col"><section className="card"><div className="card-head"><div><h3>Performance history</h3><p>GPU utilization samples from this session</p></div></div><Spark samples={samples} /><div className="legend"><span>GPU 0 / GPU 1 utilization</span><span>{samples.length} samples</span></div></section><section className="card"><div className="card-head"><div><h3>Host resources</h3><p>CPU, system memory and disk</p></div></div><Meter label="CPU load" value={status?.cpu?.percent} max={100} suffix="%" /><Meter label="System RAM" value={status?.memory?.used_gb} max={status?.memory?.total_gb} suffix="GB" /><Meter label="Disk usage" value={status?.disk?.used_gb} max={status?.disk?.total_gb} suffix="GB" /></section></div>
+        <div className="two-col"><section className="card"><div className="card-head"><div><h3>GPU performance history</h3><p>GPU utilization samples from this session</p></div></div><Spark samples={samples} /><div className="legend"><span>GPU 0 / GPU 1 utilization</span><span>{samples.length} samples</span></div></section><section className="card"><div className="card-head"><div><h3>Host resources</h3><p>CPU, system memory and disk</p></div></div><Meter label="CPU load" value={status?.cpu?.percent} max={100} suffix="%" /><Meter label="System RAM" value={status?.memory?.used_gb} max={status?.memory?.total_gb} suffix="GB" /><Meter label="Disk usage" value={status?.disk?.used_gb} max={status?.disk?.total_gb} suffix="GB" /><div className="capability"><span>Disk read / write counters</span><strong>{fmt(status?.disk?.read_bytes/1024**2,0)} / {fmt(status?.disk?.write_bytes/1024**2,0)} MiB</strong></div></section></div>
+        <div className="two-col"><section className="card"><div className="card-head"><div><h3>Inference speed history</h3><p>Prompt processing and generated tokens per second</p></div></div><Spark samples={samples} metric="speed" /><div className="legend"><span>Generation / prompt tok/s</span></div></section><section className="card"><div className="card-head"><div><h3>Runtime telemetry coverage</h3><p>What the Ollama API reports to this dashboard</p></div></div><div className="capability"><span>Loaded model instances</span><strong>{runtime.instances.length}</strong></div><div className="capability"><span>Queued request count</span><strong>Not exposed by Ollama API</strong></div><div className="capability"><span>Per-expert cache / KV cache occupancy</span><strong>Not exposed by Ollama API</strong></div></section></div>
         <section className="card"><div className="card-head"><div><h3>Running model instances</h3><p>Ollama-reported loaded models and VRAM use</p></div><span className="tag">{runtime.instances.length} loaded</span></div>{runtime.instances.length ? runtime.instances.map((m,i) => <div className="capability" key={m.name || i}><span><strong>{m.name}</strong><small className="muted"> {m.details?.family || "Model"} · {fmt(m.context_length || 0,0)} context</small></span><strong>{fmt(m.vram_gb)} GB VRAM</strong></div>) : <p className="empty-line">No models are currently loaded.</p>}<p className="tiny">Ollama does not expose per-request queued/active counts through its standard API; queue state is not fabricated here.</p></section>
         <section className="card"><div className="card-head"><div><h3>Recent requests</h3><p>Requests sent from this browser session</p></div><span className="tag">{requests.length} / 20</span></div><RequestTable requests={requests} /></section>
       </div>}
@@ -269,7 +271,7 @@ function App() {
 
 function Metric({label,value,note}) { return <section className="metric-card"><span>{label}</span><strong title={String(value)}>{value}</strong><small>{note}</small></section>; }
 function Meter({label,value,max,suffix=""}) { const n=Number(value); const p=max ? pct(n/max*100) : 0; return <div className="meter"><div><span>{label}</span><b>{value == null ? "—" : fmt(value) + suffix}</b></div><div className="meter-track"><i style={{width:p+"%"}} /></div></div>; }
-function Spark({samples}) { if (!samples.length) return <div className="chart-empty">Collecting live samples…</div>; const w=600,h=150; const points=series=>series.map((v,i)=>v==null?"":(i/(Math.max(1,samples.length-1))*w)+","+(h-pct(v)/100*h)).filter(Boolean).join(" "); return <svg className="spark" viewBox="0 0 600 150" preserveAspectRatio="none"><line x1="0" y1="75" x2="600" y2="75"/><polyline points={points(samples.map(s=>s.gpu?.[0]))}/><polyline className="secondary" points={points(samples.map(s=>s.gpu?.[1]))}/></svg>; }
+function Spark({samples,metric="gpu"}) { if (!samples.length) return <div className="chart-empty">Collecting live samples…</div>; const w=600,h=150; const vals=metric==="speed"?samples.flatMap(s=>[s.generation,s.prompt]).filter(v=>v!=null):samples.flatMap(s=>s.gpu||[]); const max=Math.max(1,...vals); const points=series=>series.map((v,i)=>v==null?"":(i/(Math.max(1,samples.length-1))*w)+","+(h-(Number(v)/max)*h)).filter(Boolean).join(" "); return <svg className="spark" viewBox="0 0 600 150" preserveAspectRatio="none"><line x1="0" y1="75" x2="600" y2="75"/><polyline points={points(samples.map(s=>metric==="speed"?s.generation:s.gpu?.[0]))}/><polyline className="secondary" points={points(samples.map(s=>metric==="speed"?s.prompt:s.gpu?.[1]))}/></svg>; }
 function RequestTable({requests}) { return requests.length ? <div className="table-wrap"><table><thead><tr><th>Time</th><th>Model</th><th>Prompt</th><th>Output</th><th>tok/s</th><th>Duration</th></tr></thead><tbody>{requests.map((r,i)=><tr key={i}><td>{new Date(r.time).toLocaleTimeString()}</td><td>{r.model}</td><td>{fmt(r.promptTokens,0)}</td><td>{fmt(r.outputTokens,0)}</td><td>{fmt(r.tps)}</td><td>{fmt(r.duration)} s</td></tr>)}</tbody></table></div> : <p className="empty-line">No requests recorded in this browser session yet.</p>; }
 
 createRoot(document.getElementById("root")).render(<App />);
