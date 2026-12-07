@@ -209,7 +209,7 @@ function App() {
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark">I</div><div><strong>IONEX</strong><span>AI CONTROL CENTER</span></div></div>
       <div className="side-label">WORKSPACE</div>
-      {nav.map((item, i) => <button key={item} className={"nav-item " + (page === item ? "active" : "")} onClick={() => setPage(item)}><span className="nav-icon">{["◫", "▦", "⚙", "⌁", "▤"][i]}</span>{item}</button>)}
+      {nav.map((item, i) => <button key={item} className={"nav-item " + (page === item ? "active" : "")} aria-current={page === item ? "page" : undefined} onClick={() => setPage(item)}><span className="nav-icon">{["◫", "▦", "⚙", "⌁", "▤"][i]}</span>{item}</button>)}
       <div className="sidebar-bottom"><span className="live-dot" /> Ollama runtime <small>{status?.ollama?.ok ? "Connected" : "Offline"}</small><button onClick={lock}>Lock dashboard</button></div>
     </aside>
     <main className="main">
