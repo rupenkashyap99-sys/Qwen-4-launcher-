@@ -312,7 +312,7 @@ def chat(body: ChatRequest, authorization: str | None = Header(default=None)):
     allowed = {
         "num_ctx", "temperature", "top_p", "top_k", "min_p", "repeat_penalty",
         "presence_penalty", "frequency_penalty", "seed", "num_batch", "num_gpu",
-        "num_thread", "num_predict", "mirostat", "mirostat_tau", "mirostat_eta",
+        "num_thread", "num_predict", "draft_num_predict", "mirostat", "mirostat_tau", "mirostat_eta",
         "penalize_newline", "stop",
     }
     options = {k: v for k, v in body.options.items() if k in allowed}
