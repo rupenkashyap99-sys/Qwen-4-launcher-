@@ -14,7 +14,7 @@ CLOUDFLARED_BIN = Path("/root/.local/bin/cloudflared")
 OLLAMA_HOST = "127.0.0.1"
 OLLAMA_PORT = 11434
 GATEWAY_PORT = 8080
-OLLAMA_SOURCE_MODEL = "qwen3.6:35b-a3b-coding"
+OLLAMA_SOURCE_MODEL = "qwen4:35b-a3b-q4_K_M"
 # Backward-compatible alias used by older notebook cells.
 OLLAMA_MODEL_ALIAS = OLLAMA_SOURCE_MODEL
 OLLAMA_CONTEXT = 262144
@@ -380,7 +380,7 @@ def run_plan(family,variant,context,vision,gpu_list,data_dir):
     hw=hardware_summary()
     if not hw["gpu_names"]: raise RuntimeError("No NVIDIA GPU detected.")
     if not shutil.which("ollama"): log("Ollama will be installed in the next stage.")
-    if family.lower() not in ("qwen","qwen3.6","qwen3_6") and family.lower()!="qwen35":
+    if family.lower() not in ("qwen","qwen4","qwen4_moe"):
         log("Note: Ollama uses model tags, not Strata family names; the configured model tag is authoritative.")
     global OLLAMA_CONTEXT
     context_aliases = {
@@ -871,7 +871,7 @@ def upload_runtime_cache(username,slug,env,force=False):
 def opencode_config_snippet(public_url,model_id=OLLAMA_SOURCE_MODEL):
     provider={"name":"DevZoneX Ollama","package":"@opencode/ai/providers/openai-compatible",
         "settings":{"baseURL":public_url.rstrip("/")+"/v1","apiKey":"{env:OLLAMA_API_KEY}","timeout":600000},
-        "models":{model_id:{"name":"Qwen3.6 35B-A3B Coding (256K daemon context)","modelID":model_id,
+        "models":{model_id:{"name":"Qwen4 35B-A3B Q4_K_M (256K context)","modelID":model_id,
             "capabilities":{"tools":True,"input":["text"],"output":["text"]},
             "limit":{"context":OLLAMA_CONTEXT,"output":4096}}}}
     return json.dumps({"$schema":"https://opencode.ai/config.json","model":"ollama-kaggle/"+model_id,
