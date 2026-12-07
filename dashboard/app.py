@@ -21,11 +21,11 @@ OLLAMA = os.environ.get("DASHBOARD_OLLAMA_URL", "http://127.0.0.1:11434").rstrip
 API_KEY_FILE = Path("/tmp/ollama_api_key")
 DEFAULT_MODEL = os.environ.get("DASHBOARD_MODEL", "qwen4:35b-a3b-q4_K_M")
 JOBS: dict[str, dict[str, Any]] = {}
-app = FastAPI(title="DevZoneX AI Control Center", docs_url=None, redoc_url=None)
+app = FastAPI(title="Ionex AI Control Center", docs_url=None, redoc_url=None)
 
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DevZoneX Control Center</title>
+<title>Ionex Control Center</title>
 <style>
 :root{color-scheme:dark;--bg:#090d12;--panel:#111923;--panel2:#17222e;--line:#263444;--text:#edf4fa;--muted:#8fa1b3;--green:#72e0a1;--blue:#72b7ff;--red:#ff7d85}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 70% -20%,#173047 0,transparent 40%),var(--bg);color:var(--text);font:14px system-ui,Segoe UI,sans-serif}
@@ -48,7 +48,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:9px;bord
 @media(max-width:850px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.layout{grid-template-columns:1fr}.wrap{padding:12px}header{padding:14px}.gpu{grid-template-columns:1fr 1fr}}
 @media(max-width:480px){.grid{grid-template-columns:1fr 1fr}.metric{font-size:21px}.gpu{grid-template-columns:1fr}.panel{padding:12px}}
 </style></head><body>
-<header><div class="brand">DevZoneX <span>AI Control Center</span></div><div class="row" style="flex:0 1 auto"><span id="live" class="pill">Connecting…</span><button onclick="logout()">Lock</button></div></header>
+<header><div class="brand">Ionex <span>AI Control Center</span></div><div class="row" style="flex:0 1 auto"><span id="live" class="pill">Connecting…</span><button onclick="logout()">Lock</button></div></header>
 <div class="wrap">
 <section id="login" class="panel" style="max-width:440px;margin:50px auto"><h2>Unlock Control Center</h2><p class="muted">Enter the private dashboard API key. It stays in this browser session.</p><label>API key<input id="key" type="password" autocomplete="current-password"></label><button class="primary" style="width:100%;margin-top:12px" onclick="login()">Unlock</button><p id="loginerr" class="error"></p></section>
 <main id="main" class="hidden">
