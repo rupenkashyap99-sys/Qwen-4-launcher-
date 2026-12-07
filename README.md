@@ -54,9 +54,15 @@ Ollama automatically places layers across available GPUs; the old vLLM tensor-pa
 - Run the existing 18 cells in order. The optional monitoring cell can be skipped.
 - The notebook clones this repository's `qwen4-35b-a3b-q4km` branch so its helper code and model configuration stay in sync.
 
-## Dashboard and token/s
+## AI Control Center dashboard
 
-Open the temporary HTTPS URL printed by the start cell (without `/v1`). Enter the private key from the final cell to unlock the dashboard. Dashboard chat sends requests directly to the loopback Ollama `/api/chat` endpoint; Ollama's actual `eval_count` and `eval_duration` fields are used to calculate output tokens/sec. Before a measured chat response exists, token/s is shown as unavailable rather than fabricated. GPU temperature, VRAM and utilization come from `nvidia-smi`.
+The notebook starts a separate FastAPI dashboard on loopback port 8081 and exposes it through its own Cloudflare Quick Tunnel. The dashboard does not replace the official Ollama daemon or the existing authenticated OpenCode gateway. It provides dual-GPU VRAM/utilization/temperature, CPU/RAM/disk telemetry, installed-model list, pull/delete/load/unload controls, inference settings for context/temperature/top-p/top-k, and streaming chat with measured tokens/s and prompt/output token counts. Dashboard API routes require the existing private Ollama API key; model deletion asks for browser confirmation. MTP is reported only when matching model metadata is detected. GPU placement and KV-cache tuning remain controlled by the existing Ollama runtime and are not exposed as unsupported toggles.
+
+Open the separate dashboard HTTPS URL printed by the new notebook cell. Enter the private API key in the browser to unlock it. The dashboard URL is temporary and should be kept private.
+
+## Existing OpenCode gateway
+
+The existing OpenCode tunnel continues to expose only the authenticated OpenAI-compatible gateway. Use its URL ending in `/v1` for OpenCode; use the separate dashboard URL for browser-based control.
 
 ## OpenCode
 
