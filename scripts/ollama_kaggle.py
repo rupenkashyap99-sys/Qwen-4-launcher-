@@ -403,14 +403,17 @@ def generate_api_key():
     alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
     return "sk-ollama-"+"".join(secrets.choice(alphabet) for _ in range(25))
 
-def ensure_api_key(value=None):
-    """Create once, persist securely, and reuse the same key across notebook reruns."""
+def ensure_api_key(value=None, *, force_new=False):
+    """Create, persist, and export the gateway key; optionally rotate it on every launch."""
     existing=""
     if API_KEY_FILE.is_file():
         existing=API_KEY_FILE.read_text(encoding="utf-8").replace(r"\n","").strip()
-    key=(value or os.environ.get("OLLAMA_API_KEY") or existing).strip()
-    if not key:
+    if force_new:
         key=generate_api_key()
+    else:
+        key=(value or os.environ.get("OLLAMA_API_KEY") or existing).strip()
+        if not key:
+            key=generate_api_key()
     API_KEY_FILE.parent.mkdir(parents=True,exist_ok=True)
     API_KEY_FILE.write_text(key+"\n",encoding="utf-8")
     API_KEY_FILE.chmod(0o600)
@@ -586,7 +589,8 @@ def launch_ollama(family,variant,context,vision,gpu_list,data_dir,gateway_port=G
         pull_ollama_model(OLLAMA_SOURCE_MODEL,data_dir)
     else: log("Pinned Qwen source model already exists in the Ollama model store.")
     log(f"Using source model tag directly with Ollama daemon context length {OLLAMA_CONTEXT}.")
-    ensure_api_key()
+    # Rotate credentials for each fresh launcher run; the previous key becomes invalid.
+    ensure_api_key(force_new=True)
     _GATEWAY_SERVER=_gateway_server(OLLAMA_PORT,gateway_port)
     for _ in range(20):
         try:
