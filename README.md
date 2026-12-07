@@ -5,7 +5,7 @@
 ![Platform](https://img.shields.io/badge/platform-Kaggle%20GPU-20BEFF)
 ![Engine](https://img.shields.io/badge/engine-Ollama-111111)
 
-This branch migrates the existing Kaggle launcher from vLLM to the official Ollama runtime. The original notebook path, **21-cell count, cell IDs/order/types**, helper module path, and Kaggle workflow are retained. Ollama is installed and started inside the existing helper module; no new notebook cells are introduced.
+This branch migrates the existing Kaggle launcher from vLLM to the official Ollama runtime. The original notebook path, 18-cell structure, cell IDs/order/types, helper module path, and Kaggle workflow are retained. Ollama is installed and started inside the existing helper module; no new notebook cells are introduced.
 
 ## Configuration
 
@@ -14,26 +14,26 @@ This branch migrates the existing Kaggle launcher from vLLM to the official Olla
 | Source model | `qwen4:35b-a3b-q4_K_M` |
 | Ollama model size | approximately 37 GB |
 | Checkpoint format / quantization | GGUF / Q4_K_M |
-| Published native context | 256K |
-| Served alias | `qwen4-35b-a3b-q4-k-m-256k` |
+| Published native context | 1M |
+| Served model ID | `qwen4:35b-a3b-q4_K_M` |
 | Requested context | 262,144 (`num_ctx`) |
 | Ollama API | Loopback only: `127.0.0.1:11434` |
 | Authenticated gateway | `127.0.0.1:8000` |
 | Public API | Cloudflare Quick Tunnel → gateway only |
 | Client | OpenCode Desktop |
 
-The exact model tag is listed in the [Ollama Qwen4 library](https://ollama.com/library/qwen4). The published package is approximately approximately 37 GB, uses the Q4_K_M GGUF quantization, and reports a 256K context window. Before serving, the helper checks the exact tag, GGUF format, Qwen MoE architecture, tokenizer metadata, chat template and quantization; it then sets 262,144 context explicitly in a Modelfile and verifies the resulting Ollama model metadata. <https://ollama.com/library/qwen4>
+The exact tag is available in the [Ollama Qwen4 library](https://ollama.com/library/qwen4). The Q4_K_M package is approximately 37 GB. Qwen4 has a native 1M-token context window; this launcher deliberately configures 256K (262,144 tokens) to stay within the existing Kaggle memory budget.
 
 ## Important dual-T4 limitation
 
-A approximately 37 GB model can potentially be distributed across two 16 GB T4 GPUs, but the remaining VRAM must also accommodate the Ollama runtime and KV cache. **A 256K context on dual T4 is not guaranteed.** The notebook does not claim success from GPU visibility or aggregate VRAM. After real inference it checks that Ollama runner processes have memory allocations on both GPUs; a missing allocation is reported as unverified/failure. If loading or 256K inference runs out of memory, the notebook stops rather than silently changing the model or context.
+An approximately 37 GB model can potentially be distributed across two 16 GB T4 GPUs, but the remaining VRAM must also accommodate the Ollama runtime and KV cache. **A 256K context on dual T4 is not guaranteed.** The notebook does not claim success from GPU visibility or aggregate VRAM. After real inference it checks that Ollama runner processes have memory allocations on both GPUs; a missing allocation is reported as unverified/failure. If loading or 256K inference runs out of memory, the notebook stops rather than silently changing the model or context.
 
 Ollama automatically places layers across available GPUs; the old vLLM tensor-parallel setting is not used as an Ollama control.
 
 ## What the existing notebook does
 
 1. Loads Kaggle credentials from Secrets without printing them.
-2. Clones this migration branch and imports the existing `scripts/strata_kaggle.py` helper.
+2. Clones this migration branch and imports the active `scripts/ollama_kaggle.py` helper.
 3. Restores a private Ollama model store (`manifests/` and `blobs/`) after SHA-256 validation, or pulls the exact source tag.
 4. Installs the official Ollama runtime without replacing Kaggle's PyTorch/CUDA stack.
 5. Creates the 256K model alias and checks `/api/show` for `num_ctx 262144`.
@@ -51,7 +51,7 @@ Ollama automatically places layers across available GPUs; the old vLLM tensor-pa
 - Add Kaggle Secret `KAGGLE_API_TOKEN` and enable notebook access.
 - Set `KAGGLE_USERNAME` in the configuration cell.
 - Keep `I_CONFIRM_MODEL_LICENSE_AND_PRIVATE_STORAGE = False` unless private caching is permitted by the model terms.
-- Run the existing 21 cells in order. The optional monitoring cell can be skipped.
+- Run the existing 18 cells in order. The optional monitoring cell can be skipped.
 - The notebook clones this repository's `qwen4-35b-a3b-q4km` branch so its helper code and model configuration stay in sync.
 
 ## Dashboard and token/s
@@ -64,7 +64,7 @@ The generated provider uses the authenticated gateway URL ending in `/v1` and th
 
 ```bash
 opencode models
-opencode run --model ollama-kaggle/qwen4-35b-a3b-q4-k-m-256k "Reply exactly: OpenCode to Kaggle Ollama connection verified."
+opencode run --model ollama-kaggle/qwen4:35b-a3b-q4_K_M "Reply exactly: OpenCode to Kaggle Ollama connection verified."
 ```
 
 The desktop command is a separate end-to-end check; a Kaggle-side inference test does not prove that OpenCode has loaded the configuration.
@@ -95,7 +95,7 @@ Automated tests validate source structure and local logic; they do not replace a
 
 ## References
 
-- [Ollama Qwen4 35B-A3B](https://ollama.com/library/qwen4%3A35b-a3b-q4_K_M)
+- [Ollama Qwen4 35B-A3B](https://ollama.com/library/qwen4)
 - [Ollama API documentation](https://github.com/ollama/ollama/blob/main/docs/api.md)
 - [OpenCode provider configuration](https://opencode.ai/docs/providers)
 
